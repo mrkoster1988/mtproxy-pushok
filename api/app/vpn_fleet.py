@@ -24,7 +24,8 @@ from .vpn_cabinet import is_staff
 
 DOMAIN = b'pushok-wg-fleet-management-v1:'
 BRIDGE_URL = 'https://pushok.shop/shop/api/admin/wg-fleet/bridge'
-Action = Literal['create', 'update', 'check', 'state', 'drain', 'retry', 'policy']
+Action = Literal['create', 'update', 'check', 'state', 'drain', 'retry', 'policy',
+                 'probe_enroll', 'probe_revoke', 'probe_setup']
 
 
 def developer(user):
@@ -109,6 +110,15 @@ class Policy(Input):
     standby_count: Literal[1] = 1
 
 
+class ProbeNode(NodeId):
+    version: int = Field(ge=1)
+
+
+class ProbeRevoke(ProbeNode):
+    probe_id: str = Field(min_length=1, max_length=100, pattern=r'^[a-zA-Z0-9_-]+$')
+    generation: int = Field(ge=1)
+
+
 class Command(BaseModel):
     model_config = ConfigDict(extra='forbid')
     request_id: UUID
@@ -116,7 +126,8 @@ class Command(BaseModel):
 
 
 SCHEMAS = {'create': Create, 'update': Update, 'check': NodeId, 'state': State,
-           'drain': Drain, 'retry': NodeId, 'policy': Policy}
+           'drain': Drain, 'retry': NodeId, 'policy': Policy,
+           'probe_enroll': ProbeNode, 'probe_revoke': ProbeRevoke, 'probe_setup': ProbeNode}
 ERRORS = {
     'wg_fleet_disabled', 'wg_fleet_management_disabled', 'wg_fleet_invalid_input',
     'wg_fleet_changed', 'wg_fleet_version_conflict', 'wg_fleet_node_missing',
@@ -128,6 +139,8 @@ ERRORS = {
     'wg_fleet_unknown_error', 'wg_fleet_role_required', 'wg_fleet_tls_required',
     'wg_fleet_remote_revoke_unconfirmed', 'wg_fleet_peer_preparation_failed',
     'wg_fleet_archived', 'wg_fleet_dns_not_ready', 'wg_fleet_policy_disabled',
+    'wg_fleet_observer_changed', 'wg_fleet_observer_inactive',
+    'wg_fleet_observer_receipt_unavailable',
 }
 ERROR_ALIASES = {'NoHealthyCapacity': 'wg_fleet_no_capacity',
                  'RemoteRevokeUnconfirmed': 'wg_fleet_remote_revoke_unconfirmed',
@@ -169,6 +182,114 @@ def number(value):
     return value if type(value) in (int, float) and value == value and abs(value) != float('inf') else None
 
 
+READINESS_BLOCKERS = frozenset({
+    'archived', 'operation_pending', 'expiry_unconfigured', 'profile_invalid',
+    'api_unchecked', 'api_failed', 'dns_unconfigured', 'dns_pending', 'dns_failed',
+    'probe_unregistered', 'probe_never_reported', 'probe_stale',
+    'probe_configuration_changed', 'probe_unhealthy', 'probe_revoked',
+    'policy_disabled', 'node_inactive', 'assignments_disabled', 'capacity_full', 'load_full',
+})
+OBSERVER_STATUSES = frozenset({'unregistered', 'never_reported', 'configuration_changed',
+                              'stale', 'healthy', 'unhealthy', 'revoked'})
+PROBE_FAILURES = frozenset({'namespace_unavailable', 'interface_mismatch', 'peer_mismatch',
+    'route_mismatch', 'dns_failed', 'https_failed', 'handshake_missing',
+    'handshake_stale', 'traffic_missing', 'metrics_failed', 'probe_failed'})
+
+
+def positive_integer(value):
+    return value if type(value) is int and 0 < value <= 2**63-1 else None
+
+
+def safe_identity(value):
+    return value if isinstance(value, str) and re.fullmatch(r'[a-zA-Z0-9_-]{1,100}', value) else None
+
+
+def readiness(value):
+    if not isinstance(value, dict):
+        return None
+    def blockers(name):
+        items = value.get(name)
+        if not isinstance(items, list) or len(items) > 32:
+            return ['unknown']
+        return list(dict.fromkeys(item if isinstance(item, str) and item in READINESS_BLOCKERS
+                                  else 'unknown' for item in items))
+    activation, allocation = blockers('activation_blockers'), blockers('allocation_blockers')
+    can_activate = value.get('can_activate') is True and not activation
+    return {'can_activate': can_activate,
+            'eligible_for_new': can_activate and value.get('eligible_for_new') is True and not allocation,
+            'activation_blockers': activation, 'allocation_blockers': allocation,
+            'configuration_scope': value.get('configuration_scope') if value.get('configuration_scope') in ('standard', 'guest') else None}
+
+
+def observer(value):
+    if not isinstance(value, dict):
+        return None
+    status = value.get('status')
+    return {'registered': value.get('registered') is True,
+            'probe_id': safe_identity(value.get('probe_id')),
+            'generation': positive_integer(value.get('generation')),
+            'status': status if isinstance(status, str) and status in OBSERVER_STATUSES else 'unknown',
+            'failure_code': value.get('failure_code') if isinstance(value.get('failure_code'), str)
+                            and value['failure_code'] in PROBE_FAILURES else None,
+            **{key: positive_integer(value.get(key)) for key in ('checked_at', 'received_at', 'report_expires_at')}}
+
+
+def setup(value, requested=None):
+    """Project a public template, never an opaque configuration or secret field."""
+    if not isinstance(value, dict) or type(value.get('schema_version')) is not int or value['schema_version'] != 1:
+        raise ValueError('setup')
+    origin = urlsplit(BRIDGE_URL)
+    base = origin.path.rsplit('/', 1)[0]
+    urls = {}
+    for name, endpoint in (('report_url', 'report'), ('assignment_url', 'assignment')):
+        raw = value.get(name)
+        if not isinstance(raw, str):
+            raise ValueError('setup_url')
+        parsed = urlsplit(raw)
+        if (parsed.scheme != 'https' or parsed.netloc != origin.netloc
+                or parsed.path != base + '/probes/' + endpoint or parsed.query or parsed.fragment):
+            raise ValueError('setup_url')
+        urls[name] = raw
+    template = value.get('config_template')
+    if not isinstance(template, dict):
+        raise ValueError('setup_template')
+    identity = {key: safe_identity(template.get(key)) for key in ('server_id', 'probe_id')}
+    identity.update({key: positive_integer(template.get(key)) for key in ('server_version', 'generation')})
+    if any(item is None for item in identity.values()):
+        raise ValueError('setup_identity')
+    if requested and any(identity[key] != requested.get(source) for key, source in
+                         (('server_id', 'id'), ('server_version', 'version'))):
+        raise ValueError('setup_identity')
+    if type(template.get('schema_version')) is not int or template['schema_version'] != 1:
+        raise ValueError('setup_template')
+    if template.get('report_url') != urls['report_url'] or type(template.get('https_status')) is not int or template['https_status'] != 200:
+        raise ValueError('setup_template')
+    def placeholder(raw):
+        if not isinstance(raw, str) or not re.fullmatch(r'<[^<>\r\n]{1,120}>', raw):
+            raise ValueError('setup_placeholder')
+        return raw
+    placeholders = ('namespace', 'interface', 'server_public_key', 'dns_server', 'https_url',
+                    'bandwidth_capacity_bps', 'token_file', 'state_file')
+    safe = {'schema_version': 1, **identity, 'report_url': urls['report_url'], 'https_status': 200,
+            **{key: placeholder(template.get(key)) for key in placeholders}}
+    ssh = template.get('metrics_ssh')
+    ssh_fields = ('host', 'user', 'private_key_file', 'known_hosts_file', 'interface')
+    if not isinstance(ssh, dict) or type(ssh.get('port')) is not int or ssh['port'] != 22:
+        raise ValueError('setup_ssh')
+    safe['metrics_ssh'] = {'port': 22, **{key: placeholder(ssh.get(key)) for key in ssh_fields}}
+    required = value.get('required_inputs')
+    allowed_inputs = set(placeholders) | {'metrics_ssh.' + key for key in ssh_fields} | {'metrics_ssh.port'}
+    if not isinstance(required, list) or len(required) > 32 or any(not isinstance(item, str) or item not in allowed_inputs for item in required):
+        raise ValueError('setup_required_inputs')
+    instructions = value.get('instructions')
+    if (not isinstance(instructions, list) or len(instructions) > 12
+            or any(not isinstance(item, str) or not 1 <= len(item) <= 600
+                   or any(ord(character) < 32 or ord(character) == 127 for character in item) for item in instructions)):
+        raise ValueError('setup_instructions')
+    return {'schema_version': 1, **urls, 'config_template': safe,
+            'required_inputs': list(dict.fromkeys(required)), 'instructions': instructions}
+
+
 def safe_settings(value):
     if not isinstance(value, dict):
         return None
@@ -203,6 +324,8 @@ def node(value, include_settings=False):
     result['traffic_verified'] = value.get('traffic_verified') is True
     result['archived'] = value.get('archived') is True
     result['error_code'] = error_code(value.get('error_code')) if value.get('error_code') else None
+    result['readiness'] = readiness(value.get('readiness'))
+    result['observer'] = observer(value.get('observer'))
     if include_settings:
         result['settings'] = safe_settings(value.get('settings'))
     return result
@@ -224,7 +347,7 @@ def policy(value):
     return {'enabled': value['enabled'], 'standby_count': 1, 'version': value['version']}
 
 
-def project(action, value, include_settings):
+def project(action, value, include_settings, requested=None):
     if not isinstance(value, dict):
         raise ValueError('response')
     if action == 'snapshot':
@@ -239,6 +362,33 @@ def project(action, value, include_settings):
         return {'operation': operation(value.get('operation'))}
     if action == 'policy':
         return {'policy': policy(value.get('policy'))}
+    if action in ('probe_enroll', 'probe_revoke', 'probe_setup'):
+        if not include_settings:
+            raise ValueError('developer_only')
+        if action == 'probe_setup':
+            return {'setup': setup(value.get('setup'), requested)}
+        item = node(value.get('node'), True)
+        if requested and item['id'] != requested['id']:
+            raise ValueError('observer_node')
+        if action == 'probe_revoke':
+            return {'node': item}
+        enrollment = value.get('enrollment')
+        current = item.get('observer')
+        if not isinstance(enrollment, dict) or not current or not current['registered']:
+            raise ValueError('enrollment')
+        if positive_integer(item['version']) is None:
+            raise ValueError('enrollment_version')
+        identity = {'server_id': item['id'], 'server_version': item['version'],
+                    'probe_id': current['probe_id'], 'generation': current['generation']}
+        if any(enrollment.get(key) != expected or expected is None for key, expected in identity.items()):
+            raise ValueError('enrollment_identity')
+        token = enrollment.get('token')
+        if not isinstance(token, str) or not re.fullmatch(r'[a-zA-Z0-9_-]{32,200}', token):
+            raise ValueError('enrollment_token')
+        template = setup(value.get('setup'), {'id': item['id'], 'version': item['version']})
+        if any(template['config_template'][key] != expected for key, expected in identity.items()):
+            raise ValueError('enrollment_setup_identity')
+        return {'node': item, 'enrollment': {**identity, 'token': token}, 'setup': template}
     raise ValueError('action')
 
 
@@ -270,7 +420,7 @@ def relay(action, user, payload=None, request_id=None):
                     'wg_fleet_invalid_input' if response.status_code in (400, 422) else 'wg_fleet_change_unconfirmed')
                 raise HTTPException(response.status_code, error_code(detail, fallback))
             raise ValueError('status')
-        result = project(action, response.json(), developer(user))
+        result = project(action, response.json(), developer(user), payload)
         return JSONResponse(result, status_code=response.status_code,
                             headers={'Cache-Control': 'private, no-store'})
     except (ValueError, requests.RequestException):
