@@ -1,4 +1,5 @@
 """Fleet permissions, signed requests and secret-safe upstream projections."""
+import copy
 import hmac
 import json
 import sys
@@ -20,10 +21,31 @@ def node():
             'traffic_verified': False, 'load_score': 0.25, 'capacity': 500, 'occupied': 10,
             'primary_count': 7, 'standby_count': 3, 'version': 1, 'checked_at': 1800000000,
             'api_checked_at': 1799999990, 'probe_status': 'stale', 'archived': False,
+            'readiness': {'can_activate': False, 'eligible_for_new': False,
+                'activation_blockers': ['probe_stale'], 'allocation_blockers': ['probe_stale', 'node_inactive'],
+                'configuration_scope': 'standard'},
+            'observer': {'registered': True, 'probe_id': 'probe-1', 'generation': 7, 'status': 'stale',
+                'failure_code': None, 'checked_at': 1800000000, 'received_at': 1800000001, 'report_expires_at': 1800000180},
             'error_code': None, 'private_key': 'secret-never-export',
             'settings': {'api': 'wgdashboard', 'url': 'https://wg-panel.example', 'token': 'panel-secret',
                          'configuration': 'wg0', 'panel_timezone': 'Europe/Moscow',
                          'schedule_expiry': True, 'token_configured': True}}
+
+
+def probe_setup(row=None):
+    row = row or node()
+    report = 'https://pushok.shop/shop/api/admin/wg-fleet/probes/report'
+    return {'schema_version': 1, 'report_url': report,
+        'assignment_url': 'https://pushok.shop/shop/api/admin/wg-fleet/probes/assignment',
+        'config_template': {'schema_version': 1, 'server_id': row['id'], 'server_version': row['version'],
+            'probe_id': row['observer']['probe_id'], 'generation': row['observer']['generation'],
+            **{key: '<REQUIRED_VALUE>' for key in ('namespace', 'interface', 'server_public_key', 'dns_server',
+                'https_url', 'bandwidth_capacity_bps', 'token_file', 'state_file')},
+            'https_status': 200, 'report_url': report,
+            'metrics_ssh': {'port': 22, **{key: '<REQUIRED_VALUE>' for key in
+                ('host', 'user', 'private_key_file', 'known_hosts_file', 'interface')}}},
+        'required_inputs': ['namespace', 'metrics_ssh.private_key_file', 'token_file'],
+        'instructions': ['Заполните шаблон на независимом узле проверки.']}
 
 
 class FleetAuthorization(TestCase):
@@ -95,6 +117,28 @@ class FleetAuthorization(TestCase):
         for url in ('https://user:secret@panel.example', 'https://panel.example?token=secret', 'file:///etc/passwd'):
             with self.assertRaises(HTTPException):
                 vpn_fleet.payload_for('create', {**create, 'settings': {**create['settings'], 'token': 'panel-secret-' * 3, 'url': url}})
+
+    def test_observer_requests_bind_version_and_current_identity(self):
+        self.user['is_developer'] = True
+        request_id = str(UUID(int=5))
+        with patch.object(vpn_fleet, 'relay', return_value={}) as relay:
+            for action in ('probe_enroll', 'probe_setup'):
+                reply = self.client.post('/api/v1/vpn/fleet/' + action,
+                    json={'request_id': request_id, 'payload': {'id': 'server-1', 'version': 1}})
+                self.assertEqual(reply.status_code, 200)
+                relay.assert_called_with(action, self.user, {'id': 'server-1', 'version': 1}, UUID(int=5))
+            target = {'id': 'server-1', 'version': 1, 'probe_id': 'probe-1', 'generation': 7}
+            self.assertEqual(self.client.post('/api/v1/vpn/fleet/probe_revoke',
+                json={'request_id': request_id, 'payload': target}).status_code, 200)
+            relay.assert_called_with('probe_revoke', self.user, target, UUID(int=5))
+            relay.reset_mock()
+            for invalid in ({'id': 'server-1', 'version': 1}, {**target, 'generation': True},
+                            {**target, 'token': 'must-not-echo'}, {**target, 'probe_id': 'bad/identity'}):
+                reply = self.client.post('/api/v1/vpn/fleet/probe_revoke',
+                    json={'request_id': request_id, 'payload': invalid})
+                self.assertEqual(reply.status_code, 422)
+                self.assertNotIn('must-not-echo', reply.text)
+            relay.assert_not_called()
 
 
 class FleetBridge(TestCase):
@@ -183,3 +227,110 @@ class FleetBridge(TestCase):
         info = vpn_fleet.safe_settings({'url': 'https://user:secret@panel.example:443/path?token=hidden#secret'})
         self.assertEqual(info['url'], 'https://panel.example:443/path')
         self.assertNotIn('secret', json.dumps(info))
+
+    def test_readiness_and_observer_are_projected_without_secrets_or_false_readiness(self):
+        row = node()
+        row['readiness'].update(can_activate=True, eligible_for_new=False,
+            activation_blockers=[], allocation_blockers=['policy_disabled'], token='never-export')
+        row['observer'].update(token='never-export', failure_code='https_failed', raw_output='never-export')
+        projected = vpn_fleet.node(row)
+        self.assertTrue(projected['readiness']['can_activate'])
+        self.assertFalse(projected['readiness']['eligible_for_new'])
+        self.assertEqual(projected['readiness']['allocation_blockers'], ['policy_disabled'])
+        self.assertEqual(projected['observer']['failure_code'], 'https_failed')
+        self.assertEqual(projected['observer']['received_at'], 1800000001)
+        self.assertNotIn('never-export', json.dumps(projected))
+        row['readiness'].update(can_activate=True, eligible_for_new=True,
+            activation_blockers=['token=never-export'], allocation_blockers=[])
+        row['observer'].update(status=['never-export'], generation=True, failure_code='token=never-export')
+        projected = vpn_fleet.node(row)
+        self.assertFalse(projected['readiness']['can_activate'])
+        self.assertFalse(projected['readiness']['eligible_for_new'])
+        self.assertEqual(projected['readiness']['activation_blockers'], ['unknown'])
+        self.assertEqual(projected['observer']['status'], 'unknown')
+        self.assertIsNone(projected['observer']['generation'])
+        self.assertNotIn('never-export', json.dumps(projected))
+
+    def test_enrollment_is_the_only_projection_that_exports_its_current_token(self):
+        row = node()
+        row['version'] = 2
+        token = 'fixture-observer-token-not-a-real-secret-123456'
+        identity = {'server_id': row['id'], 'server_version': 2,
+                    'probe_id': row['observer']['probe_id'], 'generation': row['observer']['generation']}
+        reply = {'node': row, 'enrollment': {**identity, 'token': token, 'private_key': 'never-export'},
+                 'setup': probe_setup(row)}
+        self.reply.json.return_value = reply
+        response = self.call('probe_enroll', {'id': row['id'], 'version': 1}, UUID(int=7))
+        projected = json.loads(response.body)
+        self.assertEqual(projected['enrollment'], {**identity, 'token': token})
+        self.assertEqual(response.headers['cache-control'], 'private, no-store')
+        self.assertNotIn('never-export', response.body.decode())
+        first_request = self.session.post.call_args.kwargs['data']
+        # A metadata-only edit may advance the version, while the same replay keeps its identity and token.
+        row['version'] = 3
+        reply['enrollment']['server_version'] = 3
+        reply['setup'] = probe_setup(row)
+        replay = json.loads(self.call('probe_enroll', {'id': row['id'], 'version': 1}, UUID(int=7)).body)
+        self.assertEqual(replay['enrollment']['token'], token)
+        self.assertEqual(replay['enrollment']['server_version'], 3)
+        self.assertEqual(first_request, self.session.post.call_args.kwargs['data'])
+        self.reply.json.return_value = {'nodes': [row], 'operations': [],
+            'policy': {'enabled': False, 'version': 1}, 'enrollment': reply['enrollment'], 'setup': reply['setup']}
+        self.assertNotIn(token, self.call().body.decode())
+        self.user.update(is_developer=False, role='admin')
+        self.reply.json.return_value = reply
+        with self.assertRaises(HTTPException):
+            self.call('probe_enroll', {'id': row['id'], 'version': 1}, UUID(int=7))
+
+    def test_enrollment_rejects_mixed_observer_identity_in_setup(self):
+        row = node()
+        reply = {'node': row, 'enrollment': {'server_id': row['id'], 'server_version': row['version'],
+            'probe_id': 'probe-1', 'generation': 7, 'token': 'fixture-observer-token-not-a-real-secret-123456'},
+            'setup': probe_setup(row)}
+        for changed in ({'probe_id': 'other-probe'}, {'generation': 8}):
+            broken = copy.deepcopy(reply)
+            broken['setup']['config_template'].update(changed)
+            self.reply.json.return_value = broken
+            with self.assertRaises(HTTPException) as failure:
+                self.call('probe_enroll', {'id': row['id'], 'version': row['version']}, UUID(int=8))
+            self.assertEqual(failure.exception.detail, 'wg_fleet_change_unconfirmed')
+
+    def test_public_setup_is_bounded_and_rejects_credentials_or_wrong_report_origin(self):
+        original = probe_setup()
+        extra = copy.deepcopy(original)
+        extra.update(token='never-export')
+        extra['config_template'].update(private_key='never-export', token='never-export')
+        extra['config_template']['metrics_ssh']['password'] = 'never-export'
+        self.reply.json.return_value = {'setup': extra}
+        result = self.call('probe_setup', {'id': 'server-1', 'version': 1}, UUID(int=9))
+        self.assertNotIn('never-export', result.body.decode())
+        self.assertEqual(result.headers['cache-control'], 'private, no-store')
+        for field, value in (('report_url', 'https://other.invalid/probes/report'),
+                             ('assignment_url', original['assignment_url'] + '?token=never-export')):
+            broken = copy.deepcopy(original)
+            broken[field] = value
+            self.reply.json.return_value = {'setup': broken}
+            with self.assertRaises(HTTPException) as failure:
+                self.call('probe_setup', {'id': 'server-1', 'version': 1}, UUID(int=9))
+            self.assertEqual(failure.exception.detail, 'wg_fleet_change_unconfirmed')
+        broken = copy.deepcopy(original)
+        broken['config_template']['token_file'] = 'actual-token-never-export'
+        self.reply.json.return_value = {'setup': broken}
+        with self.assertRaises(HTTPException):
+            self.call('probe_setup', {'id': 'server-1', 'version': 1}, UUID(int=9))
+
+    def test_revoke_replay_may_return_current_replacement_without_claiming_it_was_revoked(self):
+        current = node()
+        current['observer'].update(probe_id='replacement', generation=8, status='never_reported')
+        self.reply.json.return_value = {'node': current, 'token': 'never-export'}
+        reply = self.call('probe_revoke', {'id': 'server-1', 'version': 1, 'probe_id': 'probe-1', 'generation': 7}, UUID(int=10))
+        projected = json.loads(reply.body)
+        self.assertTrue(projected['node']['observer']['registered'])
+        self.assertEqual(projected['node']['observer']['probe_id'], 'replacement')
+        self.assertNotIn('never-export', reply.body.decode())
+        for code in ('wg_fleet_observer_changed', 'wg_fleet_observer_inactive', 'wg_fleet_observer_receipt_unavailable'):
+            self.reply.status_code = 409
+            self.reply.json.return_value = {'detail': code}
+            with self.assertRaises(HTTPException) as failure:
+                self.call('probe_revoke', {}, UUID(int=10))
+            self.assertEqual(failure.exception.detail, code)
