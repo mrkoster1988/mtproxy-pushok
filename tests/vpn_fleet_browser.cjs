@@ -141,7 +141,8 @@ async function run(browser,width){
   assert.match(await page.locator('[data-operation-id="move-1"]').textContent(),/Отключаются прежние подключения/);
   await page.screenshot({path:path.join(output,'vpn-fleet-'+width+'-overview.png'),fullPage:true});
   await first.getByRole('button',{name:'Режим',exact:true}).click();
-  assert.equal(await first.locator('option[value="active"]').isDisabled(),true);
+  // isDisabled() follows an enclosing label to its SELECT, so inspect the OPTION itself.
+  assert.equal(await first.locator('option[value="active"]').evaluate(option=>option.disabled),true);
   await first.getByRole('button',{name:'Проверить панель',exact:true}).click();
   await contains(page,'[data-node-id="server-1"] > .vpn-fleet-feedback','Работа интернета оценивается отдельно');
   assert.match(await first.locator('.vpn-fleet-readiness').textContent(),/Узел пока не готов/);
@@ -150,7 +151,7 @@ async function run(browser,width){
   assert.match(await first.locator('.vpn-fleet-readiness-title').textContent(),/Проверки пройдены/);
   assert.match(await first.locator('.vpn-fleet-readiness').textContent(),/Гостевой пул/);
   assert.equal(await first.locator('.vpn-fleet-readiness').getAttribute('data-ready'),'false');
-  await first.getByRole('button',{name:'Режим',exact:true}).click();assert.equal(await first.locator('option[value="active"]').isDisabled(),false);
+  await first.getByRole('button',{name:'Режим',exact:true}).click();assert.equal(await first.locator('option[value="active"]').evaluate(option=>option.disabled),false);
   failSnapshot=true;await page.clock.runFor(12050);await contains(page,'[data-node-id="server-1"] .vpn-fleet-readiness-title','Статус требует обновления');
   assert.equal(await first.locator('.vpn-fleet-readiness').getAttribute('data-ready'),'unknown');
   failSnapshot=false;await page.clock.runFor(12050);await contains(page,'[data-node-id="server-1"] .vpn-fleet-readiness-title','Проверки пройдены');
