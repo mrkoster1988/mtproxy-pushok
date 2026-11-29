@@ -71,9 +71,9 @@ class UpdaterTests(unittest.TestCase):
 
         def fake_process(command, **kwargs):
             if command[:2] == [sys.executable, 'scripts/installer_runtime.py']:
-                return subprocess.CompletedProcess(command, 0, stdout=container + '\\n')
+                return subprocess.CompletedProcess(command, 0, stdout=container + '\n')
             self.assertEqual(command[:3], ['docker', 'exec', container])
-            return subprocess.CompletedProcess(command, 0, stdout='unexpected-version\\n')
+            return subprocess.CompletedProcess(command, 0, stdout='unexpected-version\n')
 
         with patch.object(updater.subprocess, 'run', side_effect=fake_process):
             with self.assertRaisesRegex(ValueError, 'invalid_version'):
