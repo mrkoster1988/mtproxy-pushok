@@ -55,9 +55,9 @@ async function api(url,options={}){
 }
 `;
 const html='<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'+
- '<link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/vpn-fleet.css">'+
+ '<link rel="stylesheet" href="/styles.css"><link rel="stylesheet" href="/vpn-fleet.css"><link rel="stylesheet" href="/observer-hosts.css">'+
  '<title>Проверка компонента серверов</title><body><main id="fleet-target" style="max-width:1200px;margin:auto;padding:16px"></main><p id="notice" role="status"></p>'+
- '<script src="/fixture-shell.js"></script><script src="/vpn-fleet.js"></script></body></html>';
+ '<script src="/fixture-shell.js"></script><script src="/observer-hosts.js"></script><script src="/vpn-fleet.js"></script></body></html>';
 
 async function contains(page,selector,text){await page.waitForFunction(({selector,text})=>document.querySelector(selector)?.textContent.includes(text),{selector,text});}
 async function layout(page){
@@ -77,7 +77,7 @@ async function run(browser,width){
   if(url.origin!==origin){unexpected.push(url.origin+p);return route.abort();}
   if(p==='/')return route.fulfill({contentType:'text/html',body:html});
   if(p==='/fixture-shell.js')return route.fulfill({contentType:'text/javascript',body:shell});
-  if(['/styles.css','/vpn-fleet.css','/vpn-fleet.js'].includes(p))return route.fulfill({contentType:p.endsWith('.js')?'text/javascript':'text/css',body:fs.readFileSync(root+'/api/web'+p)});
+  if(['/styles.css','/vpn-fleet.css','/vpn-fleet.js','/observer-hosts.css','/observer-hosts.js'].includes(p))return route.fulfill({contentType:p.endsWith('.js')?'text/javascript':'text/css',body:fs.readFileSync(root+'/api/web'+p)});
   if(p==='/favicon.ico')return route.fulfill({status:204,body:''});
   if(p==='/api/vpn/fleet'&&method==='GET'){
    snapshots++;if(failSnapshot)return route.fulfill({status:503,json:{detail:'wg_fleet_node_unavailable'}});
@@ -196,6 +196,7 @@ async function run(browser,width){
   }
   await open({role:'advertiser',is_developer:true});await layout(page);
   assert.equal(await page.locator('body').evaluate(node=>getComputedStyle(node).backgroundColor),'rgb(11, 23, 40)');
+  assert.equal(await page.locator('.observer-hosts').count(),1);
   const first=page.locator('[data-node-id="server-1"]');
   assert.match(await first.locator('.vpn-fleet-health').textContent(),/Панель отвечает/);
   assert.match(await first.locator('.vpn-fleet-readiness').textContent(),/Узел пока не готов/);
@@ -319,7 +320,7 @@ async function run(browser,width){
 
 (async()=>{
  const browser=await chromium.launch({headless:true,args:['--no-sandbox'],executablePath:process.env.BROWSER_EXECUTABLE||undefined});
- try{const scenarios=[];for(const width of [390,1100])scenarios.push(await run(browser,width));
+ try{const scenarios=[];for(const width of [390,1100]){scenarios.push(await run(browser,width));scenarios.push(await require('./observer_hosts_browser.cjs').run(browser,width,{root,assetDir:'api/web',theme:'mini',output}));}
   console.log(JSON.stringify({status:'passed',browser:'chromium',scenarios,scope:'synthetic component host; no live API, DNS or tunnel traffic'}));
  }finally{await browser.close();}
 })().catch(error=>{console.error(error.stack||error.message);process.exitCode=1;});

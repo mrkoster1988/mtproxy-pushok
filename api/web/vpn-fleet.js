@@ -43,10 +43,11 @@ window.pushokVpnFleet = (() => {
     wg_fleet_observer_inactive:'Наблюдатель не подключён или его доступ отозван.',
     wg_fleet_observer_receipt_unavailable:'Этот доступ уже заменён или отозван. Обновите состояние перед новой выдачей.'
   };
+  Object.assign(messages,window.pushokObserverHosts?.messages||{});
   Object.assign(errors,messages);
   const planCleanups=new Set();
-  let activeHost=null,activeRoute='',pollTimer=null;
-  function reset(){for(const clear of [...planCleanups])clear();clearTimeout(pollTimer);pollTimer=null;if(activeHost){activeHost.querySelectorAll('input[type=password]').forEach(node=>{node.value='';});activeHost.replaceChildren();}activeHost=null;}
+  let activeHost=null,activeRoute='',pollTimer=null,observerHosts=null;
+  function reset(){observerHosts?.clear();observerHosts=null;for(const clear of [...planCleanups])clear();clearTimeout(pollTimer);pollTimer=null;if(activeHost){activeHost.querySelectorAll('input[type=password]').forEach(node=>{node.value='';});activeHost.replaceChildren();}activeHost=null;}
   window.addEventListener('hashchange',()=>{if(activeHost&&location.hash!==activeRoute)reset();});
   const staff = () => me?.role === 'admin' || hasDeveloperAccess(me);
   const capabilityKeys=['drain_plan','standby_separation','topology'];
@@ -526,9 +527,12 @@ const separations={any:'Любой другой сервер',different_provider
         const add=el('details',undefined,'vpn-fleet-add');add.append(el('summary','Добавить сервер'));
         const slot=el('div');add.append(slot);slot.append(connectionForm(null,done,()=>{add.open=false;},alive,capabilities));content.append(add);
       }
+      observerHosts=window.pushokObserverHosts?.mount({api:(action,body)=>api('/vpn/fleet/'+action,{method:'POST',body}),canManage,alive,pollUrl:'https://pushok.shop/shop/api/admin/wg-fleet/observer-hosts/poll',theme:'mini'});
+      if(observerHosts)content.append(observerHosts.box);
       content.append(nodes,operations,live);
       const cards=new Map();
       function updateSnapshot(next){
+        observerHosts?.update(next.observer_hosts,next.capabilities?.observer_hosts);
         summary.replaceChildren(fact('Всего узлов',String(next.nodes.length)),fact('Панель отвечает',String(next.nodes.filter(node=>node.health==='ok').length)),fact('Готовы к выдаче',String(next.nodes.filter(node=>node.readiness?.eligible_for_new===true).length)));
         for(const row of next.nodes){
           if(cards.has(row.id))cards.get(row.id).paint(row);
@@ -546,7 +550,7 @@ const separations={any:'Любой другой сервер',different_provider
         if(document.hidden||polling){pollTimer=setTimeout(poll,12000);return;}
         polling=true;
         try{const next=await api('/vpn/fleet');if(alive()){if(next.can_manage!==data.can_manage||capabilityKeys.some(key=>capabilityFlags(next.capabilities)[key]!==capabilities[key])){await show(target);return;}updateSnapshot(next);live.textContent='';live.classList.remove('vpn-fleet-warning');}}
-        catch(error){if(alive()){for(const card of cards.values())card.markStale();live.textContent='Автообновление приостановлено: '+error.message;live.classList.add('vpn-fleet-warning');}}
+        catch(error){if(alive()){observerHosts?.markStale();for(const card of cards.values())card.markStale();live.textContent='Автообновление приостановлено: '+error.message;live.classList.add('vpn-fleet-warning');}}
         finally{polling=false;if(alive())pollTimer=setTimeout(poll,12000);}
       };
       pollTimer=setTimeout(poll,12000);

@@ -22,11 +22,14 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, f
 
 from .flow_shop_ticket import bridge_key
 from .vpn_cabinet import is_staff
+from . import vpn_observer_hosts
 
 DOMAIN = b'pushok-wg-fleet-management-v1:'
 BRIDGE_URL = 'https://pushok.shop/shop/api/admin/wg-fleet/bridge'
 Action = Literal['create', 'update', 'check', 'state', 'drain', 'retry', 'policy',
-                 'probe_enroll', 'probe_revoke', 'probe_setup']
+                 'probe_enroll', 'probe_revoke', 'probe_setup',
+                 'observer_host_enroll', 'observer_host_revoke',
+                 'observer_host_jobs', 'observer_host_cancel']
 
 
 def developer(user):
@@ -159,7 +162,8 @@ class Command(BaseModel):
 
 SCHEMAS = {'create': Create, 'update': Update, 'check': NodeId, 'state': State,
            'drain': Drain, 'retry': NodeId, 'policy': Policy,
-           'probe_enroll': ProbeNode, 'probe_revoke': ProbeRevoke, 'probe_setup': ProbeNode}
+           'probe_enroll': ProbeNode, 'probe_revoke': ProbeRevoke, 'probe_setup': ProbeNode,
+           **vpn_observer_hosts.SCHEMAS}
 ERRORS = {
     'wg_fleet_disabled', 'wg_fleet_management_disabled', 'wg_fleet_invalid_input',
     'wg_fleet_changed', 'wg_fleet_version_conflict', 'wg_fleet_node_missing',
@@ -177,6 +181,7 @@ ERRORS = {
     'wg_fleet_plan_not_ready',
     'wg_fleet_upgrade_required',
 }
+ERRORS.update(vpn_observer_hosts.ERRORS)
 ERROR_ALIASES = {'NoHealthyCapacity': 'wg_fleet_no_capacity',
                  'RemoteRevokeUnconfirmed': 'wg_fleet_remote_revoke_unconfirmed',
                  'PeerPreparationFailed': 'wg_fleet_peer_preparation_failed',
@@ -240,7 +245,7 @@ def safe_identity(value):
 
 
 SEPARATIONS = frozenset({'any', 'different_provider', 'different_failure_domain'})
-CAPABILITIES = ('drain_plan', 'standby_separation', 'topology')
+CAPABILITIES = ('drain_plan', 'standby_separation', 'topology', 'observer_hosts')
 PLAN_COUNTS = ('primary_active', 'primary_pending', 'technical_devices', 'ready_standby',
                'standby_preparing', 'busy_accounts', 'new_slots_needed', 'capacity_shortfall',
                'standby_only_accounts', 'peers_to_revoke')
@@ -529,10 +534,16 @@ def project(action, value, include_settings, requested=None):
     if action == 'snapshot':
         if not isinstance(value.get('nodes'), list) or not isinstance(value.get('operations'), list):
             raise ValueError('snapshot')
+        supported = capabilities(value.get('capabilities'))
+        hosts = vpn_observer_hosts.snapshot(value.get('observer_hosts')) if supported['observer_hosts'] else []
         return {'nodes': [node(row, include_settings) for row in value['nodes']],
                 'operations': [operation(row) for row in value['operations']],
                 'policy': policy(value.get('policy')), 'can_manage': include_settings,
-                'capabilities': capabilities(value.get('capabilities'))}
+                'capabilities': supported, 'observer_hosts': hosts}
+    if action in vpn_observer_hosts.ACTIONS:
+        if not include_settings:
+            raise ValueError('developer_only')
+        return vpn_observer_hosts.project(action, value, requested, BRIDGE_URL)
     if action in ('create', 'update', 'check', 'state'):
         return {'node': node(value.get('node'), include_settings)}
     if action in ('drain', 'migration', 'retry'):
@@ -618,10 +629,13 @@ def relay(action, user, payload=None, request_id=None):
         required.add('standby_separation')
     if action in ('create', 'update') and {'provider', 'failure_domain'} & supplied.keys():
         required.add('topology')
+    if action in vpn_observer_hosts.ACTIONS:
+        required.add('observer_hosts')
     if required:
         observed = json.loads(_relay('snapshot', user).body)['capabilities']
         if not all(observed[key] for key in required):
-            raise HTTPException(409, 'wg_fleet_upgrade_required')
+            raise HTTPException(409, 'wg_observer_host_upgrade_required' if action in vpn_observer_hosts.ACTIONS
+                                else 'wg_fleet_upgrade_required')
     return _relay(action, user, payload, request_id)
 
 
