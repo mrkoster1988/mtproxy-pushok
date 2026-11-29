@@ -44,7 +44,7 @@ class UpdaterTests(unittest.TestCase):
 
     def test_release_check_uses_running_image_not_updated_readme(self):
         from app import releases
-        (self.root / 'README.md').write_text('Версия проекта: v2.57.\\n')
+        (self.root / 'README.md').write_text('Версия проекта: v2.57.\n')
         container = 'a' * 64
         commands = []
 
@@ -52,12 +52,12 @@ class UpdaterTests(unittest.TestCase):
             commands.append(command)
             self.assertIs(kwargs['stderr'], subprocess.DEVNULL)
             if command[:2] == [sys.executable, 'scripts/installer_runtime.py']:
-                return subprocess.CompletedProcess(command, 0, stdout=container + '\\n')
+                return subprocess.CompletedProcess(command, 0, stdout=container + '\n')
             self.assertEqual(command[:3], ['docker', 'exec', container])
             self.assertIn('/srv/mtproxy-pushok/app/main.py', command[-1])
-            return subprocess.CompletedProcess(command, 0, stdout='2.56\\n')
+            return subprocess.CompletedProcess(command, 0, stdout='2.56\n')
 
-        with patch.object(updater.subprocess, 'run', side_effect=fake_process), \\
+        with patch.object(updater.subprocess, 'run', side_effect=fake_process), \
              patch.object(releases, 'check', return_value={'state': 'available'}) as check:
             self.assertEqual(updater.published_release(), {'state': 'available'})
         check.assert_called_once_with('2.56')
