@@ -48,6 +48,18 @@ def probe_setup(row=None):
         'instructions': ['Заполните шаблон на независимом узле проверки.']}
 
 
+def plan_fixture():
+    return {'schema_version': 1, 'source_server_id': 'server-1', 'source_version': 1,
+        'policy_version': 2, 'generated_at': 1800000000, 'expires_at': 1800000120,
+        'read_only': True, 'capacity_reserved': False, 'mode': 'planned',
+        'deadline': 1800086400, 'can_start': True,
+        'counts': dict.fromkeys(vpn_fleet.PLAN_COUNTS, 0),
+        'targets': [{'id': 'server-2', 'name': 'Reserve', 'current_used': 3, 'capacity': 10,
+                     'existing_reservations': 1, 'new_reservations': 2, 'free_after': 5}],
+        'blockers': [], 'warnings': ['client_receipt_unknown'],
+        'plan_token': 'gAAAAA-fixture-opaque-plan-token-not-a-real-secret-1234567890=='}
+
+
 class FleetAuthorization(TestCase):
     def setUp(self):
         self.user = {'id': UUID(int=1), 'role': 'advertiser'}
@@ -140,6 +152,57 @@ class FleetAuthorization(TestCase):
                 self.assertNotIn('must-not-echo', reply.text)
             relay.assert_not_called()
 
+    def test_drain_preview_is_staff_read_only_and_has_no_mutation_receipt(self):
+        request = {'payload': {'id': 'server-1', 'version': 1}}
+        with patch.object(vpn_fleet, 'relay', return_value={}) as relay:
+            for role in ('advertiser', 'operator', 'moderator', 'developer'):
+                self.user['role'] = role
+                self.assertEqual(self.client.post('/api/v1/vpn/fleet/drain_plan', json=request).status_code, 403)
+            relay.assert_not_called()
+            self.user['role'] = 'admin'
+            reply = self.client.post('/api/v1/vpn/fleet/drain_plan', json=request)
+            self.assertEqual(reply.status_code, 200)
+            relay.assert_called_once_with('drain_plan', self.user,
+                {'id': 'server-1', 'version': 1, 'deadline_hours': 24, 'lost': False})
+            relay.reset_mock()
+            for invalid in ({**request, 'request_id': str(UUID(int=8))},
+                            {'payload': {**request['payload'], 'lost': 'false'}},
+                            {'payload': {**request['payload'], 'version': True}},
+                            {'payload': {**request['payload'], 'actor': 'never-export'}},
+                            ['never-export'], None):
+                reply = self.client.post('/api/v1/vpn/fleet/drain_plan', json=invalid)
+                self.assertEqual(reply.status_code, 422)
+                self.assertNotIn('never-export', reply.text)
+            relay.assert_not_called()
+
+    def test_topology_and_separation_inputs_preserve_omitted_values(self):
+        update = {'id': 'server-1', 'version': 1, 'provider': ' Provider A ', 'failure_domain': ' DC 1 '}
+        projected = vpn_fleet.payload_for('update', update)
+        self.assertEqual(projected['provider'], 'Provider A')
+        self.assertEqual(projected['failure_domain'], 'DC 1')
+        omitted = vpn_fleet.payload_for('update', {'id': 'server-1', 'version': 1, 'name': 'Name'})
+        self.assertNotIn('provider', omitted)
+        self.assertNotIn('failure_domain', omitted)
+        for bad in ('bad\nlabel', '\tProvider', 'bad\x7flabel', 'bad\u202elabel', 'A'*81, False):
+            with self.assertRaises(HTTPException):
+                vpn_fleet.payload_for('update', {**update, 'provider': bad})
+        self.assertNotIn('standby_separation', vpn_fleet.payload_for('policy', {'version': 1, 'enabled': True}))
+        for rule in vpn_fleet.SEPARATIONS:
+            self.assertEqual(vpn_fleet.payload_for('policy', {'version': 1, 'enabled': True,
+                'standby_separation': rule})['standby_separation'], rule)
+        with self.assertRaises(HTTPException):
+            vpn_fleet.payload_for('policy', {'version': 1, 'enabled': True, 'standby_separation': 'nearest'})
+
+    def test_drain_token_is_optional_for_old_clients_and_bounded_for_new_ones(self):
+        payload = {'id': 'server-1', 'version': 1, 'deadline_hours': 24}
+        self.assertNotIn('plan_token', vpn_fleet.payload_for('drain', payload))
+        token = plan_fixture()['plan_token']
+        self.assertEqual(vpn_fleet.payload_for('drain', {**payload, 'plan_token': token})['plan_token'], token)
+        for bad in ('short', token+'\nnever-export', ' '+token, token+'\n', 'A'*4097, {}, True):
+            with self.assertRaises(HTTPException) as failure:
+                vpn_fleet.payload_for('drain', {**payload, 'plan_token': bad})
+            self.assertEqual(failure.exception.detail, 'wg_fleet_invalid_input')
+
 
 class FleetBridge(TestCase):
     def setUp(self):
@@ -148,12 +211,85 @@ class FleetBridge(TestCase):
         self.session.__enter__.return_value = self.session
         self.reply = self.session.post.return_value
         self.reply.status_code = 200
+        self.capability_reply = MagicMock(status_code=200)
+        self.capability_reply.json.return_value = {'nodes': [], 'operations': [],
+            'policy': {'enabled': True, 'version': 1},
+            'capabilities': {key: True for key in vpn_fleet.CAPABILITIES}}
 
     def call(self, action='snapshot', payload=None, request_id=None):
+        self.session.post.side_effect = lambda *args, **kwargs: (
+            self.capability_reply if action != 'snapshot' and json.loads(kwargs['data'])['action'] == 'snapshot'
+            else self.reply)
         with patch.dict(vpn_fleet.os.environ, {'FLOW_SHOP_BRIDGE_SECRET': 'ab' * 32}), \
                 patch.object(vpn_fleet.time, 'time', return_value=1800000000), \
                 patch.object(vpn_fleet.requests, 'Session', return_value=self.session):
             return vpn_fleet.relay(action, self.user, payload, request_id)
+
+    def test_capabilities_are_strict_and_older_shop_defaults_to_unavailable(self):
+        snapshot = {'nodes': [], 'operations': [], 'policy': {'enabled': True, 'version': 1}}
+        for raw in (None, [], True, {'drain_plan': 1, 'standby_separation': 'true', 'topology': {}}):
+            self.reply.json.return_value = {**snapshot, 'capabilities': raw}
+            result = json.loads(self.call().body)
+            self.assertEqual(result['capabilities'], dict.fromkeys(vpn_fleet.CAPABILITIES, False))
+        self.reply.json.return_value = snapshot
+        self.assertEqual(json.loads(self.call().body)['capabilities'], dict.fromkeys(vpn_fleet.CAPABILITIES, False))
+        self.reply.json.return_value = {**snapshot, 'capabilities': {'topology': True, 'token': 'never-export'}}
+        result = json.loads(self.call().body)
+        self.assertEqual(result['capabilities'], {'drain_plan': False, 'standby_separation': False, 'topology': True})
+        self.assertNotIn('never-export', json.dumps(result))
+
+    def test_new_actions_require_one_authenticated_capability_read_before_any_mutation(self):
+        cases = [('drain_plan', {'id': 'server-1', 'version': 1}, {'plan': plan_fixture()}),
+                 ('policy', {'version': 1, 'enabled': True, 'standby_count': 1, 'standby_separation': 'different_provider'},
+                  {'policy': {'version': 2, 'enabled': True, 'standby_separation': 'different_provider'}}),
+                 ('create', {'provider': 'Provider A'}, {'node': node()}),
+                 ('update', {'id': 'server-1', 'version': 1, 'failure_domain': ''}, {'node': node()}),
+                 ('drain', {'id': 'server-1', 'version': 1, 'plan_token': plan_fixture()['plan_token']},
+                  {'operation': {'id': 'move-1', 'source_server_id': 'server-1', 'state': 'preparing'}})]
+        for action, payload, result in cases:
+            for supported in (False, True):
+                with self.subTest(action=action, supported=supported):
+                    self.session.post.reset_mock()
+                    snapshot = {'nodes': [], 'operations': [], 'policy': {'enabled': True, 'version': 1}}
+                    if supported:
+                        snapshot['capabilities'] = dict.fromkeys(vpn_fleet.CAPABILITIES, True)
+                    self.capability_reply.json.return_value = snapshot
+                    self.reply.json.return_value = result
+                    rid = None if action == 'drain_plan' else UUID(int=31)
+                    if supported:
+                        self.call(action, payload, rid)
+                    else:
+                        with self.assertRaises(HTTPException) as failure:
+                            self.call(action, payload, rid)
+                        self.assertEqual(failure.exception.detail, 'wg_fleet_upgrade_required')
+                    sent = [json.loads(call.kwargs['data']) for call in self.session.post.call_args_list]
+                    self.assertEqual([request['action'] for request in sent], ['snapshot', action] if supported else ['snapshot'])
+                    self.assertNotIn('request_id', sent[0])
+                    self.assertEqual(sent[0]['payload'], {})
+                    for call in self.session.post.call_args_list:
+                        body = call.kwargs['data']
+                        proof = '1800000000:' + hmac.digest(bytes.fromhex('ab' * 32), vpn_fleet.DOMAIN + b'1800000000:' + body, 'sha256').hex()
+                        self.assertEqual(call.kwargs['headers']['X-Pushok-Management'], proof)
+                    if supported:
+                        self.assertEqual(sent[-1]['payload'], payload)
+                        if rid:
+                            self.assertEqual(sent[-1]['request_id'], str(rid))
+
+    def test_failed_capability_read_never_sends_the_new_action_and_legacy_commands_still_work(self):
+        self.capability_reply.status_code = 503
+        self.capability_reply.json.return_value = {'detail': 'token=never-export'}
+        with self.assertRaises(HTTPException) as failure:
+            self.call('policy', {'enabled': True, 'standby_separation': 'different_provider'}, UUID(int=32))
+        self.assertEqual(failure.exception.detail, 'wg_fleet_change_unconfirmed')
+        self.assertEqual([json.loads(call.kwargs['data'])['action'] for call in self.session.post.call_args_list], ['snapshot'])
+        for action, payload, result in (
+                ('policy', {'version': 1, 'enabled': True, 'standby_count': 1}, {'policy': {'enabled': True, 'version': 2}}),
+                ('update', {'id': 'server-1', 'version': 1, 'name': 'Name'}, {'node': node()}),
+                ('drain', {'id': 'server-1', 'version': 1, 'deadline_hours': 24}, {'operation': {'id': 'move-1'}})):
+            self.session.post.reset_mock()
+            self.reply.json.return_value = result
+            self.call(action, payload, UUID(int=33))
+            self.assertEqual([json.loads(call.kwargs['data'])['action'] for call in self.session.post.call_args_list], [action])
 
     def test_signature_binds_actor_role_action_body_and_idempotency_key(self):
         self.reply.json.return_value = {'node': node()}
@@ -334,3 +470,97 @@ class FleetBridge(TestCase):
             with self.assertRaises(HTTPException) as failure:
                 self.call('probe_revoke', {}, UUID(int=10))
             self.assertEqual(failure.exception.detail, code)
+
+    def test_plan_projection_drops_unapproved_fields_and_preserves_staff_read_scope(self):
+        value = plan_fixture()
+        value.update(private_key='never-export', actor='never-export')
+        value['counts']['token'] = 'never-export'
+        value['targets'][0].update(settings={'token': 'never-export'}, account_id='never-export')
+        self.reply.json.return_value = {'plan': value, 'token': 'never-export'}
+        self.user.update(is_developer=False, role='admin')
+        response = self.call('drain_plan', {'id': 'server-1', 'version': 1, 'deadline_hours': 24, 'lost': False})
+        projected = json.loads(response.body)['plan']
+        self.assertEqual(projected, plan_fixture())
+        self.assertNotIn('never-export', response.body.decode())
+        self.assertEqual(response.headers['cache-control'], 'private, no-store')
+        sent = json.loads(self.session.post.call_args.kwargs['data'])
+        self.assertNotIn('request_id', sent)
+        self.assertEqual(sent['actor_role'], 'admin')
+        self.assertEqual(sent['action'], 'drain_plan')
+
+    def test_malformed_or_mismatched_plans_never_enable_a_migration(self):
+        original = plan_fixture()
+        changes = [
+            {'schema_version': True}, {'read_only': False}, {'capacity_reserved': True},
+            {'source_server_id': 'server-9'}, {'source_version': True}, {'policy_version': True},
+            {'mode': 'lost'}, {'expires_at': original['generated_at']},
+            {'expires_at': original['generated_at']+121}, {'plan_token': 'never-export'},
+            {'counts': {**original['counts'], 'new_slots_needed': -1}},
+            {'counts': {**original['counts'], 'technical_devices': True}},
+            {'blockers': [{'code': 'capacity_shortfall', 'count': 1}]},
+            {'can_start': False}, {'warnings': ['never-export']},
+            {'targets': [{**original['targets'][0], 'capacity': False}]},
+            {'targets': [{**original['targets'][0], 'free_after': None}]},
+            {'targets': original['targets']*2},
+        ]
+        for changed in changes:
+            with self.subTest(changed=tuple(changed)):
+                self.reply.json.return_value = {'plan': {**copy.deepcopy(original), **changed}}
+                with self.assertRaises(HTTPException) as failure:
+                    self.call('drain_plan', {'id': 'server-1', 'version': 1})
+                self.assertEqual(failure.exception.detail, 'wg_fleet_node_unavailable')
+
+    def test_plan_errors_and_topology_projection_are_safe(self):
+        for code in ('wg_fleet_plan_changed', 'wg_fleet_plan_expired', 'wg_fleet_plan_invalid', 'wg_fleet_plan_not_ready'):
+            self.reply.status_code = 409
+            self.reply.json.return_value = {'detail': code, 'token': 'never-export'}
+            with self.assertRaises(HTTPException) as failure:
+                self.call('drain', {}, UUID(int=20))
+            self.assertEqual(failure.exception.detail, code)
+        row = node()
+        row['topology'] = {'provider': 'Provider A', 'failure_domain': 'DC 1', 'token': 'never-export'}
+        row['resilience'] = {key: 0 for key in vpn_fleet.RESILIENCE_COUNTS}
+        row['resilience']['subscriptions'] = 5
+        row['resilience']['accounts'] = ['never-export']
+        projected = vpn_fleet.node(row)
+        self.assertEqual(projected['topology'], {'provider': 'Provider A', 'failure_domain': 'DC 1'})
+        self.assertEqual(projected['resilience']['subscriptions'], 5)
+        self.assertNotIn('never-export', json.dumps(projected))
+        self.assertEqual(vpn_fleet.node(node())['topology'], {'provider': '', 'failure_domain': ''})
+        self.assertIsNone(vpn_fleet.node(node())['resilience'])
+        self.assertEqual(vpn_fleet.policy({'enabled': True, 'version': 1})['standby_separation'], 'any')
+        for bad in (-1, True, float('nan')):
+            row['resilience']['standby_ready'] = bad
+            with self.assertRaises(ValueError):
+                vpn_fleet.node(row)
+
+    def test_additional_endpoint_edit_notice_uses_valid_inventory_without_exporting_it(self):
+        endpoint = {'id': 'endpoint-1', 'server_id': 'server-1', 'version': 2,
+            'family': 6, 'address': '2606:4700:4700::1111', 'port': 51820,
+            'enabled': False, 'is_default': False, 'token': 'never-export',
+            'health': {'private_key': 'never-export'}}
+        row = {**node(), 'endpoints': [endpoint]}
+        self.reply.json.return_value = {'nodes': [row], 'operations': [],
+            'policy': {'version': 1, 'enabled': True}}
+        for user in ({'role': 'advertiser', 'is_developer': True},
+                     {'role': 'admin', 'is_developer': False}):
+            self.user.update(user)
+            response = self.call()
+            projected = json.loads(response.body)['nodes'][0]
+            self.assertIs(projected['has_additional_endpoints'], True)
+            self.assertNotIn('endpoints', projected)
+            for hidden in ('2606:4700:4700::1111', 'endpoint-1', 'never-export'):
+                self.assertNotIn(hidden, response.body.decode())
+        for invalid in (None, {}, 'false', [], [None], [{'is_default': False}],
+                        [{**endpoint, 'is_default': 'false'}], [{**endpoint, 'is_default': 0}],
+                        [{**endpoint, 'is_default': True}], [{**endpoint, 'id': 'primary'}],
+                        [{**endpoint, 'id': []}], [{**endpoint, 'server_id': 'server-2'}],
+                        [{**endpoint, 'version': True}], [{**endpoint, 'family': True}],
+                        [{**endpoint, 'family': 4}], [{**endpoint, 'port': True}],
+                        [{**endpoint, 'port': 0}], [{**endpoint, 'enabled': 1}],
+                        [{**endpoint, 'address': '::1'}], [{**endpoint, 'address': 'not-an-ip'}],
+                        [{**endpoint, 'address': '2606:4700:4700::1111%eth0'}]):
+            with self.subTest(inventory=invalid):
+                projected = vpn_fleet.node({**node(), 'has_additional_endpoints': True, 'endpoints': invalid})
+                self.assertIs(projected['has_additional_endpoints'], False)
+        self.assertIs(vpn_fleet.node(node())['has_additional_endpoints'], False)

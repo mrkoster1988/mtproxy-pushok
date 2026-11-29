@@ -10,6 +10,7 @@ import json
 import os
 import re
 import time
+import unicodedata
 from typing import Any, Literal
 from urllib.parse import urlsplit, urlunsplit
 from uuid import UUID
@@ -38,6 +39,16 @@ class Input(BaseModel):
 
 class Endpoint(Input):
     endpoint_ip: str | None = None
+    provider: str | None = Field(default=None, max_length=80)
+    failure_domain: str | None = Field(default=None, max_length=80)
+
+    @field_validator('provider', 'failure_domain', mode='before')
+    @classmethod
+    def topology_label(cls, value):
+        if value is not None and (not isinstance(value, str) or len(value) > 80
+                                  or any(unicodedata.category(char).startswith('C') for char in value)):
+            raise ValueError('A plain topology label is required')
+        return value
 
     @field_validator('endpoint_ip')
     @classmethod
@@ -102,12 +113,33 @@ class Drain(NodeId):
     version: int = Field(ge=1)
     deadline_hours: int = Field(ge=1, le=720)
     lost: bool = False
+    plan_token: str | None = Field(default=None, min_length=32, max_length=4096,
+                                 pattern=r'^[a-zA-Z0-9_-]+=*$')
+
+    @field_validator('plan_token', mode='before')
+    @classmethod
+    def exact_plan_token(cls, value):
+        if value is not None and (not isinstance(value, str) or not re.fullmatch(r'[a-zA-Z0-9_-]+=*', value)):
+            raise ValueError('An opaque plan token is required')
+        return value
+
+
+class DrainPlan(NodeId):
+    version: int = Field(ge=1)
+    deadline_hours: int = Field(default=24, ge=1, le=720)
+    lost: bool = False
+
+
+class PlanRequest(BaseModel):
+    model_config = ConfigDict(extra='forbid', strict=True)
+    payload: dict
 
 
 class Policy(Input):
     version: int = Field(ge=0)
     enabled: bool
     standby_count: Literal[1] = 1
+    standby_separation: Literal['any', 'different_provider', 'different_failure_domain'] | None = None
 
 
 class ProbeNode(NodeId):
@@ -141,6 +173,9 @@ ERRORS = {
     'wg_fleet_archived', 'wg_fleet_dns_not_ready', 'wg_fleet_policy_disabled',
     'wg_fleet_observer_changed', 'wg_fleet_observer_inactive',
     'wg_fleet_observer_receipt_unavailable',
+    'wg_fleet_plan_changed', 'wg_fleet_plan_expired', 'wg_fleet_plan_invalid',
+    'wg_fleet_plan_not_ready',
+    'wg_fleet_upgrade_required',
 }
 ERROR_ALIASES = {'NoHealthyCapacity': 'wg_fleet_no_capacity',
                  'RemoteRevokeUnconfirmed': 'wg_fleet_remote_revoke_unconfirmed',
@@ -202,6 +237,112 @@ def positive_integer(value):
 
 def safe_identity(value):
     return value if isinstance(value, str) and re.fullmatch(r'[a-zA-Z0-9_-]{1,100}', value) else None
+
+
+SEPARATIONS = frozenset({'any', 'different_provider', 'different_failure_domain'})
+CAPABILITIES = ('drain_plan', 'standby_separation', 'topology')
+PLAN_COUNTS = ('primary_active', 'primary_pending', 'technical_devices', 'ready_standby',
+               'standby_preparing', 'busy_accounts', 'new_slots_needed', 'capacity_shortfall',
+               'standby_only_accounts', 'peers_to_revoke')
+PLAN_BLOCKERS = frozenset({'policy_disabled', 'source_archived', 'operation_pending',
+                         'busy_accounts', 'capacity_shortfall', 'existing_reserve_unavailable'})
+PLAN_WARNINGS = frozenset({'peer_preparation_required', 'client_receipt_unknown',
+                         'remaining_reserve_unconfirmed', 'standby_separation_unconfirmed',
+                         'standby_only_affected', 'remote_revocation_required'})
+RESILIENCE_COUNTS = ('subscriptions', 'standby_ready', 'standby_pending',
+                     'standby_missing', 'standby_non_independent')
+
+
+def count_value(value):
+    if type(value) is not int or not 0 <= value <= 2**53-1:
+        raise ValueError('count')
+    return value
+
+
+def topology(value):
+    if value is None:
+        return {'provider': '', 'failure_domain': ''}
+    if not isinstance(value, dict):
+        raise ValueError('topology')
+    result = {}
+    for key in ('provider', 'failure_domain'):
+        label = value.get(key, '')
+        if (not isinstance(label, str) or len(label) > 80
+                or any(unicodedata.category(char).startswith('C') for char in label)):
+            raise ValueError('topology_label')
+        result[key] = label.strip()
+    return result
+
+
+def resilience(value):
+    if value is None:
+        return None
+    if not isinstance(value, dict):
+        raise ValueError('resilience')
+    return {key: count_value(value.get(key)) for key in RESILIENCE_COUNTS}
+
+
+def drain_plan(value, requested):
+    if not isinstance(value, dict) or not isinstance(requested, dict):
+        raise ValueError('plan')
+    if type(value.get('schema_version')) is not int or value['schema_version'] != 1:
+        raise ValueError('plan_schema')
+    if value.get('read_only') is not True or value.get('capacity_reserved') is not False:
+        raise ValueError('plan_effects')
+    identity = safe_identity(value.get('source_server_id'))
+    version = positive_integer(value.get('source_version'))
+    if identity != requested.get('id') or version != requested.get('version'):
+        raise ValueError('plan_identity')
+    mode = 'lost' if requested.get('lost', False) else 'planned'
+    if value.get('mode') != mode or type(value.get('can_start')) is not bool:
+        raise ValueError('plan_mode')
+    generated = positive_integer(value.get('generated_at'))
+    expires = positive_integer(value.get('expires_at'))
+    if generated is None or expires is None or not 0 < expires - generated <= 120:
+        raise ValueError('plan_time')
+    token = value.get('plan_token')
+    if not isinstance(token, str) or not 32 <= len(token) <= 4096 or not re.fullmatch(r'[a-zA-Z0-9_-]+=*', token):
+        raise ValueError('plan_token')
+    if not isinstance(value.get('counts'), dict):
+        raise ValueError('plan_counts')
+    counts = {key: count_value(value['counts'].get(key)) for key in PLAN_COUNTS}
+    if not isinstance(value.get('blockers'), list) or len(value['blockers']) > len(PLAN_BLOCKERS):
+        raise ValueError('plan_blockers')
+    blockers = []
+    for item in value['blockers']:
+        if not isinstance(item, dict) or not isinstance(item.get('code'), str) or item['code'] not in PLAN_BLOCKERS:
+            raise ValueError('plan_blocker')
+        blockers.append({'code': item['code'], 'count': count_value(item.get('count'))})
+    if value['can_start'] != (not blockers):
+        raise ValueError('plan_readiness')
+    warnings = value.get('warnings')
+    if (not isinstance(warnings, list) or len(warnings) > len(PLAN_WARNINGS)
+            or any(not isinstance(code, str) or code not in PLAN_WARNINGS for code in warnings)):
+        raise ValueError('plan_warnings')
+    if not isinstance(value.get('targets'), list):
+        raise ValueError('plan_targets')
+    targets, identities = [], set()
+    for item in value['targets']:
+        if not isinstance(item, dict):
+            raise ValueError('plan_target')
+        target_id = safe_identity(item.get('id'))
+        name = item.get('name')
+        if target_id is None or target_id == identity or target_id in identities or not isinstance(name, str) or len(name) > 80:
+            raise ValueError('plan_target_identity')
+        identities.add(target_id)
+        target = {key: count_value(item.get(key)) for key in
+                  ('current_used', 'capacity', 'existing_reservations', 'new_reservations')}
+        free = item.get('free_after')
+        if (target['capacity'] == 0) != (free is None):
+            raise ValueError('plan_capacity')
+        target.update(id=target_id, name=name, free_after=None if free is None else count_value(free))
+        targets.append(target)
+    return {'schema_version': 1, 'source_server_id': identity, 'source_version': version,
+            'policy_version': count_value(value.get('policy_version')), 'generated_at': generated,
+            'expires_at': expires, 'read_only': True, 'capacity_reserved': False, 'mode': mode,
+            'deadline': count_value(value.get('deadline')), 'can_start': value['can_start'],
+            'counts': counts, 'targets': targets, 'blockers': blockers,
+            'warnings': list(dict.fromkeys(warnings)), 'plan_token': token}
 
 
 def readiness(value):
@@ -315,6 +456,29 @@ def safe_settings(value):
             'token_configured': value.get('token_configured') is True}
 
 
+def has_additional_endpoints(value, server_id):
+    """Expose only an edit consequence, never the endpoint configuration."""
+    if not isinstance(value, list):
+        return False
+    for item in value:
+        if (not isinstance(item, dict) or item.get('is_default') is not False
+                or safe_identity(item.get('id')) is None or item['id'] == 'primary'
+                or item.get('server_id') != server_id
+                or positive_integer(item.get('version')) is None
+                or type(item.get('family')) is not int or item['family'] not in (4, 6)
+                or type(item.get('port')) is not int or not 1 <= item['port'] <= 65535
+                or type(item.get('enabled')) is not bool
+                or not isinstance(item.get('address'), str) or '%' in item['address']):
+            continue
+        try:
+            address = ipaddress.ip_address(item['address'])
+        except ValueError:
+            continue
+        if address.version == item['family'] and address.is_global and not address.is_multicast:
+            return True
+    return False
+
+
 def node(value, include_settings=False):
     if not isinstance(value, dict) or not isinstance(value.get('id'), str):
         raise ValueError('node')
@@ -326,6 +490,9 @@ def node(value, include_settings=False):
     result['error_code'] = error_code(value.get('error_code')) if value.get('error_code') else None
     result['readiness'] = readiness(value.get('readiness'))
     result['observer'] = observer(value.get('observer'))
+    result['topology'] = topology(value.get('topology'))
+    result['resilience'] = resilience(value.get('resilience'))
+    result['has_additional_endpoints'] = has_additional_endpoints(value.get('endpoints'), value['id'])
     if include_settings:
         result['settings'] = safe_settings(value.get('settings'))
     return result
@@ -344,7 +511,16 @@ def operation(value):
 def policy(value):
     if not isinstance(value, dict) or type(value.get('enabled')) is not bool or type(value.get('version')) is not int:
         raise ValueError('policy')
-    return {'enabled': value['enabled'], 'standby_count': 1, 'version': value['version']}
+    separation = value.get('standby_separation', 'any')
+    if not isinstance(separation, str) or separation not in SEPARATIONS:
+        raise ValueError('policy_separation')
+    return {'enabled': value['enabled'], 'standby_count': 1, 'version': value['version'],
+            'standby_separation': separation}
+
+
+def capabilities(value):
+    value = value if isinstance(value, dict) else {}
+    return {key: value.get(key) is True for key in CAPABILITIES}
 
 
 def project(action, value, include_settings, requested=None):
@@ -355,13 +531,16 @@ def project(action, value, include_settings, requested=None):
             raise ValueError('snapshot')
         return {'nodes': [node(row, include_settings) for row in value['nodes']],
                 'operations': [operation(row) for row in value['operations']],
-                'policy': policy(value.get('policy')), 'can_manage': include_settings}
+                'policy': policy(value.get('policy')), 'can_manage': include_settings,
+                'capabilities': capabilities(value.get('capabilities'))}
     if action in ('create', 'update', 'check', 'state'):
         return {'node': node(value.get('node'), include_settings)}
     if action in ('drain', 'migration', 'retry'):
         return {'operation': operation(value.get('operation'))}
     if action == 'policy':
         return {'policy': policy(value.get('policy'))}
+    if action == 'drain_plan':
+        return {'plan': drain_plan(value.get('plan'), requested)}
     if action in ('probe_enroll', 'probe_revoke', 'probe_setup'):
         if not include_settings:
             raise ValueError('developer_only')
@@ -392,7 +571,7 @@ def project(action, value, include_settings, requested=None):
     raise ValueError('action')
 
 
-def relay(action, user, payload=None, request_id=None):
+def _relay(action, user, payload=None, request_id=None):
     data = {'action': action, 'actor': str(user['id']),
             'actor_role': 'developer' if developer(user) else 'admin', 'payload': payload or {}}
     if request_id is not None:
@@ -427,6 +606,25 @@ def relay(action, user, payload=None, request_id=None):
         raise HTTPException(503, 'wg_fleet_change_unconfirmed' if request_id else 'wg_fleet_node_unavailable') from None
 
 
+def relay(action, user, payload=None, request_id=None):
+    # Older Shop versions may silently ignore new policy/metadata fields. A
+    # signed read must confirm support before sending the intended change.
+    # Call the transport directly: the preflight cannot recursively preflight.
+    supplied = payload if isinstance(payload, dict) else {}
+    required = set()
+    if action == 'drain_plan' or (action == 'drain' and 'plan_token' in supplied):
+        required.add('drain_plan')
+    if action == 'policy' and 'standby_separation' in supplied:
+        required.add('standby_separation')
+    if action in ('create', 'update') and {'provider', 'failure_domain'} & supplied.keys():
+        required.add('topology')
+    if required:
+        observed = json.loads(_relay('snapshot', user).body)['capabilities']
+        if not all(observed[key] for key in required):
+            raise HTTPException(409, 'wg_fleet_upgrade_required')
+    return _relay(action, user, payload, request_id)
+
+
 def payload_for(action, data):
     try:
         model = SCHEMAS[action].model_validate(data)
@@ -458,6 +656,17 @@ def router_for(current_user):
         if not re.fullmatch(r'[a-zA-Z0-9_-]{1,100}', operation_id):
             raise HTTPException(422, 'wg_fleet_invalid_input')
         return relay('migration', user, {'id': operation_id})
+
+    @router.post('/drain_plan')
+    def preview(data: Any = Body(default=None), user=Depends(current_user)):
+        if not is_staff(user):
+            raise HTTPException(403, 'admin_required')
+        try:
+            envelope = PlanRequest.model_validate(data)
+            payload = DrainPlan.model_validate(envelope.payload).model_dump()
+        except ValidationError:
+            raise HTTPException(422, 'wg_fleet_invalid_input') from None
+        return relay('drain_plan', user, payload)
 
     @router.post('/{action}')
     def change(action: Action, data: Any = Body(default=None), user=Depends(current_user)):
