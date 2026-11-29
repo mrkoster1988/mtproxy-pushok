@@ -63,7 +63,7 @@ class CabinetDesignTests(unittest.TestCase):
 
     def test_no_external_styles_scripts_or_tracking(self):
         self.assertEqual({url.split('?')[0] for url in self.parser.links}, {
-            "/assets/flow-account.css", "/assets/flow-account.js", "/assets/vpn.js", "/assets/vpn-history.js", "/assets/vpn-renew.js", "/assets/vpn-settings.js", "/assets/vpn-plans.js", "/assets/support-chat.js", "/assets/editorial.js",
+            "/assets/flow-account.css", "/assets/flow-account.js", "/assets/design-blocks.js", "/assets/vpn.js", "/assets/vpn-history.js", "/assets/vpn-renew.js", "/assets/vpn-settings.js", "/assets/vpn-plans.js", "/assets/support-chat.js", "/assets/editorial.js",
             "/assets/vpn-fleet.css", "/assets/vpn-fleet.js",
             "/assets/observer-hosts.css", "/assets/observer-hosts.js",
             "/assets/moderator-queue.js", "/assets/refunds.js", "/assets/hall-of-fame.js", "/assets/contest-gifts.js", "/assets/campaign-analytics.js", "/assets/campaign-pricing.js", "/assets/bonus-links.js",
