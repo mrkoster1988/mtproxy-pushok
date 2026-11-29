@@ -81,6 +81,7 @@ def main():
         proxy_dir = proxy_fixtures.enter_context(tempfile.TemporaryDirectory(prefix='pushok-ui-proxy-'))
         proxy_file = Path(proxy_dir) / 'proxy-link.json'
         proxy_fixtures.enter_context(patch('app.proxy_link.LINK_FILE', proxy_file))
+        proxy_fixtures.enter_context(patch('app.design_blocks.FILE', Path(proxy_dir) / 'design-blocks.json'))
         proxy_fixtures.enter_context(patch('app.wallet_acquirers.settings', return_value={
             'enabled': True, 'configured': True, 'shop':'fixture', 'host':'example.org', 'test_mode':True}))
         proxy_fixtures.enter_context(patch('app.wallet_acquirers.request', side_effect=AssertionError('Unexpected live acquirer request')))
@@ -369,6 +370,19 @@ def main():
                     download = advertiser.locator('.dashboard-hero-actions .dashboard-flow-download')
                     expect(download).to_have_attribute('href','/api/v1/vpn/flow.apk')
                     expect(download).to_be_visible()
+                    iphone = advertiser.locator('.dashboard-hero-actions .dashboard-iphone-soon')
+                    expect(iphone).to_be_visible()
+                    expect(iphone).to_be_disabled()
+                    expect(iphone).to_contain_text('iPhone')
+                    expect(iphone).to_contain_text('В разработке')
+                    assert iphone.evaluate("e => getComputedStyle(e).backgroundImage").startswith('linear-gradient')
+                    assert iphone.evaluate("e => getComputedStyle(e).color") == 'rgb(74, 39, 8)'
+                    assert advertiser.evaluate("""() => {
+                        const a=document.querySelector('.dashboard-download-actions .dashboard-flow-download').getBoundingClientRect();
+                        const i=document.querySelector('.dashboard-download-actions .dashboard-iphone-soon').getBoundingClientRect();
+                        return Math.abs(a.top-i.top)<1 && Math.abs(a.height-i.height)<1 &&
+                            Math.abs(a.width-i.width)<1 && i.left>=a.right;
+                    }"""), width
                     assert download.evaluate("""e => {
                         const r=e.getBoundingClientRect(), tile=e.closest('.dashboard-hero').getBoundingClientRect();
                         const connect=document.querySelector('.dashboard-connect-proxy').getBoundingClientRect();

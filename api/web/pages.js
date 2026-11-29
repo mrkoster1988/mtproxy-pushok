@@ -9,7 +9,7 @@
  function dataKey(){return JSON.stringify([state.campaigns,channels,tariffs,nodes,operatorCampaigns,me]);}
  function refreshLivePanels(){
   if(state.route==='moderation'&&me?.role==='moderator')void window.pushokModeratorQueue.render();
-  if(state.route==='dashboard'){void window.pushokGrowth.overview(dashboardReferral);}
+  if(state.route==='dashboard'){void window.pushokGrowth.overview(dashboardReferral);void refreshTeamCount();}
   pages[state.route]?.querySelectorAll('[data-promotion-campaign]').forEach(panel=>void updatePromotionPanel(panel));
  }
  const routes={
@@ -198,7 +198,39 @@
   finally{if(version===subscriptionEpoch)verifySubscription.disabled=false;}
  }
  const promoteChannel=link('Продвигать канал','create');promoteChannel.classList.add('dashboard-promote-channel');heroActions.append(connectProxy,subscription);
- heroActions.append(window.pushokVpn.androidDownloadLink());content.campaigns.append(promoteChannel);
+ const teamCount=el('p',undefined,'dashboard-team-count');
+ const teamTotal=el('span','—'),teamDaily=el('em','(за сутки — …)');
+ teamCount.append(document.createTextNode('В нашей команде — '),teamTotal,document.createTextNode(' чел. '),teamDaily);
+ teamCount.setAttribute('aria-live','polite');teamCount.hidden=true;
+ const downloadActions=el('div',undefined,'dashboard-download-actions');
+ const iphoneSoon=el('button',undefined,'dashboard-iphone-soon');
+ iphoneSoon.type='button';iphoneSoon.disabled=true;
+ iphoneSoon.setAttribute('aria-label','iPhone — в разработке');
+ iphoneSoon.append(el('span','iPhone'),el('small','В разработке'));
+ downloadActions.append(window.pushokVpn.androidDownloadLink(),iphoneSoon);
+ heroActions.append(teamCount,downloadActions);content.campaigns.append(promoteChannel);
+ let teamCountRequest=null;
+ async function refreshTeamCount(){
+  if(teamCountRequest)return teamCountRequest;
+  const currentSession=token;
+  teamCountRequest=(async()=>{
+   try{
+    const design=await window.pushokDesignBlocks.read();
+    if(currentSession!==token||!teamCount.isConnected)return;
+    teamCount.hidden=!design.team_count_enabled;
+    if(teamCount.hidden)return;
+    const data=await api('/hall/team-count');
+    if(currentSession!==token||!teamCount.isConnected)return;
+    teamTotal.textContent=String(data.total);
+    teamDaily.textContent='(за сутки — '+data.last_day+')';
+   }catch(_error){
+    if(currentSession!==token)return;
+    teamCount.hidden=true;
+    teamTotal.textContent='—';teamDaily.textContent='(данные недоступны)';
+   }
+  })();
+  try{await teamCountRequest;}finally{teamCountRequest=null;}
+ }
  const dashboardMascot=el('img');dashboardMascot.src='/assets/pushok-pencil.png';dashboardMascot.alt='Пушок — кот в бирюзовом худи';dashboardMascot.width=240;dashboardMascot.height=258;
  dashboardHero.append(heroCopy,dashboardMascot,heroActions);
  const dashboardIntro=el('div',undefined,'dashboard-intro'),dashboardReferral=el('div');dashboardReferral.id='dashboard-referral';dashboardIntro.append(dashboardReferral,dashboardHero);pages.dashboard.insertBefore(dashboardIntro,stats.dashboard);
@@ -415,7 +447,7 @@
   verificationPanel.hidden=dashboardVerification.hidden;
   if(verificationPanel.hidden){verificationPanel.open=false;delete verificationPanel.dataset.autoOpened;}else if(!verificationPanel.dataset.autoOpened){verificationPanel.open=true;verificationPanel.dataset.autoOpened='true';}
   metrics('dashboard',[]);
-  if(state.route==='dashboard'){void window.pushokGrowth.overview(dashboardReferral);}
+  if(state.route==='dashboard'){void window.pushokGrowth.overview(dashboardReferral);void refreshTeamCount();}
 
   metrics('channels',[]);
   metrics('campaigns',[]);
@@ -693,7 +725,7 @@
   searchForm.hidden=name!=='campaigns';
   updatePanel.hidden=me.role!=='admin';
   if(me.role==='admin'&&['profile','dashboard'].includes(name))refreshSoftware();
-  if(name==='management'){window.pushokInterface.settings();window.pushokInterface.showManagement(section);if(section==='ai-bot')void window.pushokSupport.showBotSettings($('support-bot-settings'));else if(section==='vpn')void window.pushokVpnSettings.show($('vpn-settings-center'));else if(previousRoute!=='management')run(loadAdminSettings);else if(section==='payments')run(()=>renderSBPReview());}
+  if(name==='management'){window.pushokInterface.settings();window.pushokInterface.showManagement(section);if(section==='design')void window.pushokDesignBlocks.form();else if(section==='ai-bot')void window.pushokSupport.showBotSettings($('support-bot-settings'));else if(section==='vpn')void window.pushokVpnSettings.show($('vpn-settings-center'));else if(previousRoute!=='management')run(loadAdminSettings);else if(section==='payments')run(()=>renderSBPReview());}
   if(name==='profile')window.pushokDeveloper.open(aboutDeveloper);
   if(name==='profile'&&['management','settings'].includes(section))$('profile-'+section)?.scrollIntoView({block:'start',behavior:'instant'});
   if(miniAppMode)window.pushokMiniApp.syncNavigation();

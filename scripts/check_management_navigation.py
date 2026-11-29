@@ -37,7 +37,7 @@ def check_management_navigation(browser, base, output, failures, dsn):
         'vpn': ('Настройки VPN', ['#vpn-settings-center']),
         'payments': ('Платежи', ['#payment-switches', '#sbp-connection', '#wallet-settings', '#sbp-review-list']),
         'tariffs': ('Тарифы', ['#tariff-admin-form']),
-        'design': ('Оформление', ['#home-banner-form', '#loading-title-form', '#icons-form']),
+        'design': ('Оформление', ['#home-banner-form', '#design-blocks-form', '#loading-title-form', '#icons-form']),
         'people': ('Пользователи и награды', ['#team-form', '#birthday-settings', '#referral-settings']),
         'automation': ('ИИ и прокси', ['#channel-ai-settings', '#proxy-provisioning-settings', '#default-sponsor-form']),
         'technical': ('Диагностика', ['#launch-readiness', '[aria-label="Готовность Pushok Core"]']),
@@ -165,6 +165,31 @@ def check_management_navigation(browser, base, output, failures, dsn):
         admin.locator('#tariff-admin-cancel').click()
         # Обработчик сохранения и API остались у той же формы.
         open_management(admin, 'design')
+        design = admin.locator('#design-blocks-form')
+        expect(design.locator('#design-team-count-enabled')).to_be_checked()
+        expect(design.locator('#design-vpn-announcement-enabled')).not_to_be_checked()
+        design.locator('#design-team-count-enabled').uncheck()
+        design.locator('#design-vpn-announcement-text').fill('Тестовое объявление — проверка VPN')
+        design.locator('#design-vpn-announcement-enabled').check()
+        expect(design.locator('#design-vpn-announcement-preview')).to_contain_text('Тестовое объявление')
+        design.get_by_role('button', name='Сохранить оформление').click()
+        expect(admin.locator('#design-blocks-status')).to_have_text('Настройки оформления сохранены.')
+        response = admin.request.get(base + '/api/v1/admin/design-blocks',
+                                     headers={'Authorization':'Bearer ' + tokens['admin']})
+        assert response.status == 200
+        assert response.json()['team_count_enabled'] is False
+        assert response.json()['vpn_announcement_enabled'] is True
+        admin.evaluate("window.cabinet.go('dashboard')")
+        expect(admin.locator('.dashboard-team-count')).to_be_hidden()
+        admin.evaluate("window.cabinet.go('vpn')")
+        expect(admin.locator('[data-page=vpn] .vpn-announcement')).to_be_visible()
+        expect(admin.locator('[data-page=vpn] .vpn-announcement')).to_contain_text('Тестовое объявление')
+        admin.evaluate("window.cabinet.go('management/design')")
+        design.locator('#design-team-count-enabled').check()
+        design.locator('#design-vpn-announcement-enabled').uncheck()
+        design.locator('#design-vpn-announcement-text').fill('')
+        design.get_by_role('button', name='Сохранить оформление').click()
+        expect(admin.locator('#design-blocks-status')).to_have_text('Настройки оформления сохранены.')
         old_title = admin.locator('#loading-title-input').input_value()
         admin.locator('#loading-title-input').fill('Проверка раздела управления')
         admin.locator('#loading-title-form').get_by_role('button', name='Сохранить надпись').click()

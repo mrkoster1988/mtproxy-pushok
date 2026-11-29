@@ -237,6 +237,20 @@ def router_for(dsn,current_user,require_admin):
                         rewards=effective['rewards'].get(kind,{}).get(metric,[]),metrics={'invited':METRICS['invited']},started_at=cfg['started_at'],legacy_spend=legacy_spend)
         return db(read)
 
+    @router.get('/team-count')
+    def team_count(response: Response, user=Depends(current_user)):
+        """Registered active participants and registrations in the last 24 hours."""
+        response.headers['Cache-Control'] = 'private, no-store'
+        def read(conn):
+            row = conn.execute("""
+                SELECT count(*)::int AS total,
+                       count(*) FILTER (WHERE created_at >= now() - interval '24 hours')::int AS last_day
+                FROM users
+                WHERE blocked_at IS NULL AND NOT is_developer
+            """).fetchone()
+            return {'total': row['total'], 'last_day': row['last_day']}
+        return db(read)
+
     @router.get('/home-leaders')
     def home_leaders(response: Response, user=Depends(current_user)):
         """The dashboard always previews the first ten current monthly inviters."""

@@ -411,7 +411,13 @@ window.pushokVpn = (() => {
     const own=subject===me?.id,session=token;
     if(!own&&!staff())return;
     const host=el('div',undefined,'vpn-stack'),busy=el('p','Загрузка подписки…','muted');
-    host.append(busy);target.replaceChildren(host);
+    host.append(busy);
+    const announcement=el('aside',undefined,'vpn-announcement');
+    announcement.setAttribute('aria-label','Объявление VPN');
+    announcement.hidden=true;
+    // The notice is independent of subscription loading (or loading errors).
+    if(directory){target.replaceChildren(announcement,host);void window.pushokDesignBlocks.announcement(announcement);}
+    else target.replaceChildren(host);
     const reload=()=>{reset();return show(target,subject,directory);};
     function offers(){
       const slot=el('section',undefined,'vpn-inline-offers');host.append(slot);

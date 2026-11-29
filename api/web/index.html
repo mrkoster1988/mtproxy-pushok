@@ -11,12 +11,13 @@
   <link rel="stylesheet" href="/assets/cabinet-reference.css?v=2.55">
   <link rel="stylesheet" href="/assets/interface.css?v=2.55">
   <link rel="stylesheet" href="/assets/moderation.css?v=2.55">
-  <link rel="stylesheet" href="/assets/controls.css?v=2.55">
+  <link rel="stylesheet" href="/assets/controls.css?v=2.55-design-blocks">
   <link rel="stylesheet" href="/assets/payment-settings.css?v=197">
   <link rel="stylesheet" href="/assets/flow-account.css?v=1.122">
   <link rel="stylesheet" href="/assets/vpn-fleet.css?v=2.55">
   <script src="/assets/flow-account.js?v=2.55" defer></script>
   <script src="/assets/app.js?v=2.55" defer></script>
+  <script src="/assets/design-blocks.js?v=1" defer></script>
   <script src="/assets/campaign-analytics.js?v=2.55" defer></script>
   <script src="/assets/merchant-settings.js?v=2.35" defer></script>
   <script src="/assets/channel-ai-settings.js?v=2.34" defer></script>
@@ -43,7 +44,7 @@
   <link rel="stylesheet" href="/assets/observer-hosts.css?v=2.55">
   <script src="/assets/observer-hosts.js?v=2.55" defer></script>
   <script src="/assets/vpn-fleet.js?v=2.55" defer></script>
-  <script src="/assets/vpn.js?v=2.55" defer></script>
+  <script src="/assets/vpn.js?v=2.55-design-blocks" defer></script>
   <script src="/assets/contest-gifts.js?v=2.47" defer></script>
   <script src="/assets/hall-of-fame.js?v=2.49-hall" defer></script>
   <script src="/assets/developer-profile.js?v=1.112" defer></script>
@@ -55,9 +56,9 @@
   <script src="/assets/team.js?v=2.48" defer></script>
   <script src="/assets/application-licenses.js?v=172" defer></script>
   <script src="/assets/release-notes.js?v=2.55" defer></script>
-  <script src="/assets/interface.js?v=2.42" defer></script>
+  <script src="/assets/interface.js?v=2.42-design-blocks" defer></script>
   <script src="/assets/controls.js?v=197" defer></script>
-  <script src="/assets/pages.js?v=contest-gifts-1" defer></script>
+  <script src="/assets/pages.js?v=design-blocks-1" defer></script>
   <script src="/assets/channel-subscription-settings.js?v=1.128" defer></script>
 </head>
 <body>
@@ -348,6 +349,23 @@
           </div>
           <section class="core-health" id="channel-subscription-settings" aria-label="Настройки подписки на канал"></section>
           <section class="panel" id="home-banner-settings"><h3>Главная · Баннер</h3><form id="home-banner-form"><label>Заголовок<input id="home-banner-title" maxlength="100" required></label><label>Подпись<input id="home-banner-subtitle" maxlength="180"></label><div id="home-banner-preview" class="panel"></div><button type="submit">Сохранить текст</button><button type="button" id="home-banner-reset">Стандартный текст</button></form></section>
+          <section class="panel" id="design-blocks-settings" aria-label="Блоки Mini App">
+            <h3>Видимость блоков Mini App</h3>
+            <form id="design-blocks-form">
+              <fieldset id="design-blocks-fields" disabled>
+                <label class="design-visibility-toggle"><span>Главная MTProxy · «В нашей команде»</span><input id="design-team-count-enabled" type="checkbox"></label>
+                <p class="muted">Число зарегистрированных участников и прирост за последние 24 часа.</p>
+                <label class="design-visibility-toggle"><span>Вкладка VPN · красное объявление</span><input id="design-vpn-announcement-enabled" type="checkbox"></label>
+                <label for="design-vpn-announcement-text">Текст объявления
+                  <textarea id="design-vpn-announcement-text" rows="4" maxlength="600" placeholder="Например: Сегодня возможны кратковременные перебои на одном из серверов."></textarea>
+                </label>
+                <p class="muted">Появится вверху вкладки VPN. Для публикации включите переключатель и заполните текст (до 600 символов).</p>
+                <aside id="design-vpn-announcement-preview" class="vpn-announcement vpn-announcement-preview" aria-label="Предпросмотр объявления" hidden></aside>
+                <button type="submit" class="primary">Сохранить оформление</button>
+              </fieldset>
+            </form>
+            <p id="design-blocks-status" role="status" aria-live="polite"></p>
+          </section>
 <section class="core-health" aria-labelledby="team-heading"><h3 id="team-heading">Администраторы и операторы</h3>
 <p>Найдите пользователя по @никнейму, имени или ID и выберите его. Перед назначением он должен один раз войти в кабинет. Администратор имеет полный доступ к настройкам, оператор — к модерации и размещениям.</p>
 <form id="team-form"><fieldset id="team-fields" disabled><div id="team-user-picker"></div><label>Роль<select id="team-role"><option value="admin">Администратор</option><option value="operator">Оператор</option><option value="moderator">Модератор</option><option value="advertiser">Базовый доступ · снять права</option></select></label><button type="submit">Сохранить роль</button></fieldset></form>
