@@ -451,7 +451,7 @@ body.cabinet-mode .vpn-policy-card .vpn-format button{width:auto;min-width:32px;
 @media(max-width:360px){.cabinet-mode .hall-board .hall-podium-person .user-avatar{width:var(--user-avatar-size,48px)!important;height:var(--user-avatar-size,48px)!important;min-width:var(--user-avatar-size,48px);flex-basis:var(--user-avatar-size,48px)!important}.cabinet-mode .hall-board .hall-podium-person{min-height:104px!important}}
 
 /* MTProxy dashboard community counter, between connect and download. */
-.cabinet-mode .dashboard-hero-actions:has(.dashboard-team-count){
+.cabinet-mode .dashboard-hero-actions:has(.dashboard-team-count:not([hidden])){
   grid-template-rows:minmax(min-content,1fr) auto auto auto;
 }
 .cabinet-mode .dashboard-hero-actions > .dashboard-team-count{
@@ -473,4 +473,29 @@ body.cabinet-mode .vpn-policy-card .vpn-format button{width:auto;min-width:32px;
   font-weight:500;
   color:inherit;
 }
-.cabinet-mode .dashboard-hero-actions:has(.dashboard-team-count) > .dashboard-flow-download{grid-row:4}
+.cabinet-mode .dashboard-hero-actions:has(.dashboard-team-count:not([hidden])) > .dashboard-flow-download{grid-row:4}
+
+/* Admin design controls: compact mobile-friendly toggles. */
+.cabinet-mode .design-visibility-toggle{
+  display:flex;align-items:center;justify-content:space-between;gap:14px;
+  margin:10px 0 6px;min-width:0;
+}
+.cabinet-mode .design-visibility-toggle > span{flex:1;min-width:0;overflow-wrap:anywhere}
+.cabinet-mode .design-visibility-toggle > input{flex:none;width:21px;height:21px;min-width:21px;margin:0}
+.cabinet-mode #design-blocks-form textarea{width:100%;box-sizing:border-box;resize:vertical;min-height:100px}
+.cabinet-mode #design-blocks-form fieldset{min-width:0}
+.cabinet-mode .dashboard-team-count[hidden]{display:none!important}
+
+/* VPN announcement: always red, but accessible and readable on narrow screens. */
+.cabinet-mode .vpn-announcement{
+  display:grid;gap:5px;box-sizing:border-box;min-width:0;
+  border:1px solid #e96870;border-left:4px solid #ff646f;border-radius:12px;
+  background:linear-gradient(130deg,#55252a,#35191e);
+  padding:13px 15px;margin:0 0 12px;color:#ffe6e7;
+  box-shadow:0 3px 14px #210d1455;
+  overflow-wrap:anywhere;
+}
+.cabinet-mode .vpn-announcement strong{font-size:14px;color:#ffacb1;line-height:1.4}
+.cabinet-mode .vpn-announcement p{font-size:13px;line-height:1.5;margin:0!important;white-space:pre-wrap;color:#ffe6e7;overflow-wrap:anywhere}
+.cabinet-mode .vpn-announcement[hidden]{display:none!important}
+.cabinet-mode .vpn-announcement-preview{margin:10px 0 14px}
