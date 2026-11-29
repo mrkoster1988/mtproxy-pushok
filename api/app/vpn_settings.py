@@ -95,14 +95,18 @@ def shop(action,data):
             r=c.post('https://pushok.shop/shop/api/flow/vpn-settings/'+action,data=body,
                 headers={'X-Pushok-Management':stamp+':'+signed(action,stamp,body),'Content-Type':'application/json'},
                 timeout=(3,10),allow_redirects=False)
+            if r.status_code not in (200,404,409,422):
+                raise ValueError('status')
+            result=r.json()
+            if not isinstance(result,dict):
+                raise ValueError('schema')
             if r.status_code in (404,409,422):
-                detail=r.json().get('detail')
+                detail=result.get('detail')
                 known=('vpn_policy_changed','vpn_offer_changed','vpn_profiles_in_use','vpn_subscription_missing','vpn_pending_operation')
                 if isinstance(detail,str) and detail in known:raise HTTPException(r.status_code,detail)
                 if isinstance(detail,dict) and detail.get('code')=='vpn_order_issuing':raise HTTPException(409,'vpn_pending_operation')
                 raise HTTPException(r.status_code,'vpn_policy_changed' if r.status_code==409 else 'vpn_policy_rejected')
-            r.raise_for_status()
-            return private(r.json())
+            return private(result)
     except (ValueError,requests.RequestException): raise HTTPException(503,'vpn_shop_unavailable') from None
 
 

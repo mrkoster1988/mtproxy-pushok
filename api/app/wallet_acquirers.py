@@ -3,7 +3,7 @@ import base64
 import json
 import os
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 from urllib.error import HTTPError, URLError
@@ -18,9 +18,10 @@ from . import control
 from .sbp_provider import SBPProviderError, _NoRedirect
 from .sbp_verification import SBPVerificationError
 
-MINIMUM = {'platega': 1000, 'antilopay': 2000}
+MINIMUM = {'platega': 100, 'antilopay': 2000}
 MAXIMUM = 1_000_000
 PLATEGA = 'https://api.payplatform.cc'
+PLATEGA_LINK_LIFETIME = timedelta(hours=24)
 ANTILOPAY = 'https://lk.antilopay.com/api/v1'
 
 
@@ -130,7 +131,10 @@ def uuid_text(value):
 def invoice_url(value):
     try:
         parts = urlsplit(value) if isinstance(value, str) else None
-        valid = parts and parts.scheme == 'https' and parts.hostname and not parts.username and not parts.password
+        valid = (parts and parts.scheme == 'https' and parts.hostname
+                 and parts.username is None and parts.password is None
+                 and not any(ch.isspace() or ch == '\\' for ch in value)
+                 and (parts.port is None or 1 <= parts.port <= 65535))
     except ValueError:
         valid = False
     matches(valid)
@@ -144,7 +148,7 @@ def create(row, cfg):
     if row['provider'] == 'platega':
         body = dict(usageMode=1, paymentMode=0, currency='RUB', minAmount=format(rubles, '.2f'),
                     maxAmount=format(rubles, '.2f'), orderId=tid, payload=tid,
-                    expiresAt=(row['created_at'] + timedelta(hours=24)).isoformat(),
+                    expiresAt=(row['created_at'] + PLATEGA_LINK_LIFETIME).isoformat(),
                     description='Пополнение баланса Pushok')
         if url:
             body.update({'return': url, 'failedUrl': url})
@@ -181,11 +185,17 @@ def inspect_payment(row, cfg):
     if row['provider'] == 'platega':
         headers = cfg['credentials']
         link = request(PLATEGA + '/v2/payment-links/' + uuid_text(pid), headers)
-        matches(link.get('id') == pid and link.get('orderId') == tid and link.get('usageMode') == 1)
+        matches(link.get('id') == pid and link.get('orderId') == tid
+                and type(link.get('usageMode')) is int and link['usageMode'] == 1)
         tx = link.get('consumedTransactionId')
-        if not tx:
-            matches(type(link.get('active')) is bool and not link.get('consumedAt'))
-            return ('pending' if link['active'] else 'failed'), 0
+        if tx is None:
+            count = link.get('transactionsCount', 0)
+            matches(type(link.get('active')) is bool and not link.get('consumedAt')
+                    and type(count) is int and count == 0)
+            # Inactivity alone does not confirm cancellation while the original link is valid.
+            if not link['active'] and row['created_at'] + PLATEGA_LINK_LIFETIME <= datetime.now(timezone.utc):
+                return 'failed', 0
+            return 'pending', 0
         tx = uuid_text(tx)
         data = request(PLATEGA + '/transaction/' + tx, headers)
         details = data.get('paymentDetails')
