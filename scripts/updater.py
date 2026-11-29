@@ -108,7 +108,7 @@ def running_api_version():
     probe = """from pathlib import Path
 import re
 source = Path('/srv/mtproxy-pushok/app/main.py').read_text(encoding='utf-8')
-versions = re.findall(r'(?m)^\\s*version\\s*=\\s*"([0-9]{1,4}\\.[0-9]{1,4})"\\s*,\\s*$', source)
+versions = re.findall(r'(?m)^\s*version\s*=\s*"([0-9]{1,4}\.[0-9]{1,4})"\s*,\s*$', source)
 if len(versions) != 1:
     raise SystemExit(2)
 print(versions[0])
