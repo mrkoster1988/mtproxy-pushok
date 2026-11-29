@@ -47,7 +47,8 @@ window.pushokVpnFleet = (() => {
     deploy_offer_changed:'Заявка или решение уже изменились. Обновите список.',
     deploy_offer_missing:'Заявка больше не найдена. Обновите список.',
     deploy_offer_not_approved:'Владелец ещё не разрешил установку.',
-    deploy_upgrade_required:'Для Pushok Deploy требуется обновить Shop.'
+    deploy_upgrade_required:'Для Pushok Deploy требуется обновить Shop.',
+    deploy_admission_blocked:'Допуск не подтверждён. Проверьте DNS, API, трафик и версии настроек.'
   });
   Object.assign(errors,messages);
   const planCleanups=new Set();
@@ -522,7 +523,8 @@ const separations={any:'Любой другой сервер',different_provider
       tls_pending:'Ожидается SSL-сертификат',
       shop_api_needs_review:'Нужна проверка API из Shop',
       awaiting_independent_traffic_acceptance:'Установка и API подтверждены контроллером · нужна независимая проверка трафика',
-      controller_needs_review:'Нужна диагностика управляющего сервера'
+      controller_needs_review:'Нужна диагностика управляющего сервера',
+      admitted:'Узел допущен к выдаче подключений · текущая готовность в карточке сервера'
     };
     let previous=null,stale=false,busy=false;
     const uuid=value=>typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
@@ -564,6 +566,29 @@ const separations={any:'Любой другой сервер',different_provider
           }
           confirmation.oninput=buttons;buttons();
           card.append(field('Подтвердите IP нового VPS',confirmation),actions,status);actions.append(approve,reject);
+        }
+        if(row.stage==='awaiting_independent_traffic_acceptance'){
+          const proof=row.admission;
+          const ready=proof?.ready===true&&Number.isSafeInteger(proof.server_version)&&proof.server_version>0&&
+            Number.isSafeInteger(proof.routing_version)&&proof.routing_version>0&&Array.isArray(proof.blockers)&&proof.blockers.length===0;
+          card.append(el('p',ready?'Свежая независимая проверка и API подтверждены Shop.':'Допуск ещё не подтверждён Shop. Проверьте DNS, API, независимого наблюдателя и распределение.','vpn-fleet-note'));
+          if(canManage&&ready){
+            const confirmation=input('');confirmation.placeholder=row.ip;confirmation.autocomplete='off';confirmation.maxLength=15;
+            const send=mutation(),status=feedback();
+            const admit=action('Допустить к выдаче',async()=>{
+              if(!alive()||stale||busy||confirmation.value!==row.ip)return;
+              busy=true;buttons();status.textContent='Проверяем и сохраняем допуск…';
+              try{
+                const result=await send('deploy_admit',{id:row.id,version:row.version,confirm_ip:row.ip,
+                  server_version:proof.server_version,routing_version:proof.routing_version},
+                  value=>value?.job?.id===row.id&&value.job.stage==='admitted');
+                if(alive())await done(result,'Узел допущен к новым назначениям.');
+              }catch(error){if(alive())status.textContent=error.message+' Обновите состояние.';}
+              finally{busy=false;if(alive())buttons();}
+            });
+            function buttons(){admit.disabled=stale||busy||!alive()||confirmation.value!==row.ip;}
+            confirmation.oninput=buttons;buttons();card.append(field('Подтвердите IP для допуска',confirmation),admit,status);
+          }
         }
         list.append(card);
       }
