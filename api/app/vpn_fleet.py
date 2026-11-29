@@ -29,7 +29,7 @@ BRIDGE_URL = 'https://pushok.shop/shop/api/admin/wg-fleet/bridge'
 Action = Literal['create', 'update', 'check', 'state', 'drain', 'retry', 'policy',
                  'probe_enroll', 'probe_revoke', 'probe_setup',
                  'observer_host_enroll', 'observer_host_revoke',
-                 'observer_host_jobs', 'observer_host_cancel']
+                 'observer_host_jobs', 'observer_host_cancel', 'deploy_approve', 'deploy_reject']
 
 
 def developer(user):
@@ -154,6 +154,28 @@ class ProbeRevoke(ProbeNode):
     generation: int = Field(ge=1)
 
 
+DEPLOY_ACTIONS = frozenset({'deploy_approve','deploy_reject'})
+DEPLOY_STAGES = frozenset({'running','bootstrap_needs_review','api_key_needs_review',
+    'dns_pending','dns_needs_review','public_dns_pending','https_preflight_needs_review',
+    'https_needs_review','tls_pending','shop_api_needs_review',
+    'awaiting_independent_traffic_acceptance','controller_needs_review'})
+
+
+class DeployDecision(BaseModel):
+    model_config = ConfigDict(extra='forbid',strict=True)
+    id: str = Field(pattern=r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+    version: int = Field(ge=1,le=9007199254740990)
+    confirm_ip: str = Field(min_length=7,max_length=15)
+
+    @field_validator('confirm_ip')
+    @classmethod
+    def public_ipv4(cls,value):
+        addr=ipaddress.IPv4Address(value)
+        if not addr.is_global or addr.is_multicast or addr.is_reserved or str(addr)!=value:
+            raise ValueError('PublicIPv4Required')
+        return value
+
+
 class Command(BaseModel):
     model_config = ConfigDict(extra='forbid')
     request_id: UUID
@@ -163,6 +185,7 @@ class Command(BaseModel):
 SCHEMAS = {'create': Create, 'update': Update, 'check': NodeId, 'state': State,
            'drain': Drain, 'retry': NodeId, 'policy': Policy,
            'probe_enroll': ProbeNode, 'probe_revoke': ProbeRevoke, 'probe_setup': ProbeNode,
+           'deploy_approve':DeployDecision,'deploy_reject':DeployDecision,
            **vpn_observer_hosts.SCHEMAS}
 ERRORS = {
     'wg_fleet_disabled', 'wg_fleet_management_disabled', 'wg_fleet_invalid_input',
@@ -182,6 +205,7 @@ ERRORS = {
     'wg_fleet_upgrade_required',
 }
 ERRORS.update(vpn_observer_hosts.ERRORS)
+ERRORS.update({'deploy_offer_changed','deploy_offer_missing','deploy_offer_not_approved','deploy_upgrade_required'})
 ERROR_ALIASES = {'NoHealthyCapacity': 'wg_fleet_no_capacity',
                  'RemoteRevokeUnconfirmed': 'wg_fleet_remote_revoke_unconfirmed',
                  'PeerPreparationFailed': 'wg_fleet_peer_preparation_failed',
@@ -528,6 +552,40 @@ def capabilities(value):
     return {key: value.get(key) is True for key in CAPABILITIES}
 
 
+def deploy_job(value):
+    if not isinstance(value,dict):
+        raise ValueError('deploy_job')
+    decision=DeployDecision.model_validate({'id':value.get('id'),'version':value.get('version'),
+                                           'confirm_ip':value.get('ip')})
+    result={'id':decision.id,'ip':decision.confirm_ip,'version':decision.version}
+    for key in ('name','location'):
+        label=value.get(key)
+        if (not isinstance(label,str) or len(label)>80 or (key=='name' and not label)
+                or any(unicodedata.category(ch).startswith('C') for ch in label)):
+            raise ValueError('deploy_label')
+        result[key]=label
+    for key,pattern in (
+        ('image',r'ghcr\.io/wgdashboard/wgdashboard@sha256:[0-9a-f]{64}'),
+        ('caddy_image',r'docker\.io/library/caddy@sha256:[0-9a-f]{64}')):
+        image=value.get(key)
+        if not isinstance(image,str) or not re.fullmatch(pattern,image):
+            raise ValueError('deploy_image')
+        result[key]=image
+    result['capacity']=count_value(value.get('capacity'))
+    if result['capacity']>1000000:
+        raise ValueError('deploy_capacity')
+    for key in ('created','updated'):
+        result[key]=count_value(value.get(key))
+    result['decision']=value.get('decision')
+    result['stage']=value.get('stage')
+    if (result['decision'] not in ('pending','approved','rejected')
+            or (result['stage'] is not None and
+                (not isinstance(result['stage'],str) or result['stage'] not in DEPLOY_STAGES))
+            or (result['decision']!='approved' and result['stage'] is not None)):
+        raise ValueError('deploy_state')
+    return result
+
+
 def project(action, value, include_settings, requested=None):
     if not isinstance(value, dict):
         raise ValueError('response')
@@ -536,10 +594,30 @@ def project(action, value, include_settings, requested=None):
             raise ValueError('snapshot')
         supported = capabilities(value.get('capabilities'))
         hosts = vpn_observer_hosts.snapshot(value.get('observer_hosts')) if supported['observer_hosts'] else []
-        return {'nodes': [node(row, include_settings) for row in value['nodes']],
-                'operations': [operation(row) for row in value['operations']],
-                'policy': policy(value.get('policy')), 'can_manage': include_settings,
-                'capabilities': supported, 'observer_hosts': hosts}
+        result = {'nodes': [node(row, include_settings) for row in value['nodes']],
+                  'operations': [operation(row) for row in value['operations']],
+                  'policy': policy(value.get('policy')), 'can_manage': include_settings,
+                  'capabilities': supported, 'observer_hosts': hosts}
+        # Older Shop does not advertise the field: omit it rather than
+        # presenting an empty queue as supported.
+        if 'deploy_jobs' in value:
+            rows=value['deploy_jobs']
+            if not isinstance(rows,list) or len(rows)>1000:
+                raise ValueError('deploy_jobs')
+            jobs=[deploy_job(row) for row in rows]
+            if len({job['id'] for job in jobs})!=len(jobs) or len({job['ip'] for job in jobs})!=len(jobs):
+                raise ValueError('duplicate_deploy_jobs')
+            result['deploy_jobs']=jobs
+        return result
+    if action in DEPLOY_ACTIONS:
+        if not include_settings or not isinstance(requested,dict):
+            raise ValueError('developer_only')
+        job=deploy_job(value.get('job'))
+        expected='approved' if action=='deploy_approve' else 'rejected'
+        if (job['id']!=requested.get('id') or job['ip']!=requested.get('confirm_ip')
+                or job['decision']!=expected or job['version']<=requested.get('version',0)):
+            raise ValueError('deploy_decision_mismatch')
+        return {'job':job}
     if action in vpn_observer_hosts.ACTIONS:
         if not include_settings:
             raise ValueError('developer_only')
@@ -631,6 +709,10 @@ def relay(action, user, payload=None, request_id=None):
         required.add('topology')
     if action in vpn_observer_hosts.ACTIONS:
         required.add('observer_hosts')
+    if action in DEPLOY_ACTIONS:
+        observed_snapshot=json.loads(_relay('snapshot',user).body)
+        if 'deploy_jobs' not in observed_snapshot:
+            raise HTTPException(409,'deploy_upgrade_required')
     if required:
         observed = json.loads(_relay('snapshot', user).body)['capabilities']
         if not all(observed[key] for key in required):
