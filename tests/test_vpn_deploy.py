@@ -77,3 +77,24 @@ class DeployMiniApp(TestCase):
             fleet.relay('deploy_approve',user,PAYLOAD,UUID(RID))
             self.assertEqual(relay.call_count,2)
             relay.assert_called_with('deploy_approve',user,PAYLOAD,UUID(RID))
+
+
+    def test_admission_projection_and_receipt_do_not_grant_readiness(self):
+        proof={'server_id':'node-1','server_version':2,'routing_version':1,'ready':True,'blockers':[]}
+        final={**ROW,'decision':'approved','stage':'awaiting_independent_traffic_acceptance','version':3,
+               'admission':{**proof,'secret':'never-export'}}
+        out=fleet.project('snapshot',{**SNAPSHOT,'deploy_jobs':[final]},True)
+        self.assertEqual(out['deploy_jobs'][0]['admission'],proof)
+        self.assertNotIn('never-export',json.dumps(out))
+        request={**PAYLOAD,'version':3,'server_version':2,'routing_version':1}
+        self.assertEqual(fleet.payload_for('deploy_admit',request),request)
+        receipt={**ROW,'decision':'approved','stage':'admitted','version':4}
+        self.assertEqual(fleet.project('deploy_admit',{'job':receipt},True,request),{'job':receipt})
+        with self.assertRaises(ValueError):
+            fleet.project('deploy_admit',{'job':{**receipt,'stage':None}},True,request)
+        with self.assertRaises(HTTPException):
+            fleet.payload_for('deploy_admit',{**request,'traffic_verified':True})
+        for bad in ({**proof,'ready':True,'blockers':['probe_stale']},
+                    {**proof,'routing_version':0},{**proof,'blockers':['unknown']}):
+            with self.assertRaises(ValueError):
+                fleet.project('snapshot',{**SNAPSHOT,'deploy_jobs':[{**final,'admission':bad}]},True)
