@@ -90,6 +90,12 @@ async function run(browser,width){
    if(action==='drain_plan'){assert.equal('request_id' in body,false);plans.push(clone(body));const row=state.nodes.find(node=>node.id===payload.id);return route.fulfill({json:{plan:planFixture(row,payload,planBlocked)}});}
    writes.push({action,...body});
    if(!(actor.is_developer||actor.is_owner))return route.fulfill({status:403,json:{detail:'wg_fleet_role_required'}});
+   if(action==='deploy_approve'||action==='deploy_reject'){
+    const job=state.deploy_jobs?.find(row=>row.id===payload.id);
+    if(!job||job.decision!=='pending'||job.version!==payload.version||job.ip!==payload.confirm_ip)return route.fulfill({status:409,json:{detail:'deploy_offer_changed'}});
+    job.decision=action==='deploy_approve'?'approved':'rejected';job.version++;
+    return route.fulfill({json:{job:clone(job)}});
+   }
    const row=state.nodes.find(node=>node.id===payload.id);
    if(action==='policy'){state.policy={...state.policy,...payload,version:state.policy.version+1};return route.fulfill({json:{policy:state.policy}});}
    if(action==='update'){
@@ -275,7 +281,32 @@ async function run(browser,width){
   secret=await enrollment();await page.getByRole('link',{name:'Подписки',exact:true}).click();
   await page.waitForFunction(()=>!document.querySelector('.vpn-fleet-card'));assert.equal(await secret.evaluate(input=>input.value),'');await secret.dispose();
 
+  const deployId='00000000-0000-4000-8000-000000000001';
+  state.deploy_jobs=[{id:deployId,ip:'8.8.4.4',name:'Новый VPS',location:'Финляндия',capacity:100,
+    image:'ghcr.io/wgdashboard/wgdashboard@sha256:'+'a'.repeat(64),
+    caddy_image:'docker.io/library/caddy@sha256:'+'b'.repeat(64),
+    decision:'pending',stage:null,version:1,created:1800000000,updated:1800000000}];
+  await open({role:'advertiser',is_owner:true});
+  const deployCard=page.locator('[data-deploy-job-id="'+deployId+'"]');
+  const approve=deployCard.getByRole('button',{name:'Развернуть сервер',exact:true});
+  const confirm=deployCard.getByLabel('Подтвердите IP нового VPS',{exact:true});
+  assert.equal(await approve.isDisabled(),true);
+  await confirm.fill('1.1.1.1');assert.equal(await approve.isDisabled(),true);
+  await confirm.fill('8.8.4.4');assert.equal(await approve.isEnabled(),true);
+  await deployCard.locator('details summary').click();await layout(page);
+  await page.screenshot({path:path.join(output,'vpn-fleet-'+width+'-deploy-approval.png'),fullPage:true});
+  const beforeDeploy=writes.length;await approve.click();
+  await contains(page,'[data-deploy-job-id="'+deployId+'"]','Подтверждено');
+  assert.equal(writes.length,beforeDeploy+1);assert.equal(writes.at(-1).action,'deploy_approve');
+  assert.deepEqual(writes.at(-1).payload,{id:deployId,version:1,confirm_ip:'8.8.4.4'});
+  state.deploy_jobs[0].stage='tls_pending';state.deploy_jobs[0].version++;
+  await page.clock.runFor(12050);await contains(page,'[data-deploy-job-id="'+deployId+'"]','Ожидается SSL-сертификат');
+  assert.equal(await approve.count(),0);
+  state.deploy_jobs.push({...clone(state.deploy_jobs[0]),id:'00000000-0000-4000-8000-000000000002',ip:'9.9.9.9',decision:'pending',stage:null,version:1});
   const before=writes.length;await open({role:'admin'});await layout(page);
+  assert.equal(await page.locator('.vpn-deploy-job').count(),2);
+  assert.equal(await page.locator('.vpn-deploy-job input,.vpn-deploy-job button').count(),0);
+  delete state.deploy_jobs;
   assert.equal(await page.locator('.vpn-fleet-add').count(),0);assert.equal(await page.locator('.vpn-fleet-actions button').count(),0);
   assert.equal(await page.locator('input[type=password]').count(),0);assert.match(await page.locator('#fleet-target').textContent(),/Просмотр серверов/);
   await first.getByRole('button',{name:'План переноса',exact:true}).click();await first.locator('.vpn-fleet-plan[data-state=ready]').waitFor();
@@ -314,7 +345,7 @@ async function run(browser,width){
   assert.equal(await secret.evaluate(input=>input.value),'');await secret.dispose();assert.equal(await page.locator('.vpn-fleet-card').count(),0);
   assert.equal(consoleText.some(text=>text.includes(probeToken)||text.includes(planToken)),false);assert.deepEqual(errors,[]);assert.deepEqual(unexpected,[]);
   return {width,checks:['read-only migration preview','capacity blockers','source and option invalidation','preview expiry','same drain UUID and payload after lost ACK','opaque plan never rendered or persisted','admin read-only planning','older Shop feature fence with working legacy policy and metadata edits','optional endpoint edit consequence notice','developer capability versus role label','admin read-only','API versus traffic readiness','policy separate from activation','stale polling',
-   'same enrollment UUID and payload after lost ACK and mixed template identity','observer CAS revoke and replacement-safe replay','token cleanup on close/edit/identity change/navigation/session cleanup','safe template export','no horizontal overflow']};
+   'same enrollment UUID and payload after lost ACK and mixed template identity','observer CAS revoke and replacement-safe replay','token cleanup on close/edit/identity change/navigation/session cleanup','safe template export','Deploy owner-only exact-IP approval and progress','no horizontal overflow']};
  }finally{await context.close();}
 }
 

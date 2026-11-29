@@ -78,3 +78,14 @@
 .vpn-fleet-plan ul {padding-left:18px;font-size:12px;line-height:1.6;overflow-wrap:anywhere}
 .vpn-fleet-plan-blockers {color:#ffc17c}
 @media(max-width:430px){.vpn-fleet-resilience-facts{grid-template-columns:repeat(2,minmax(0,1fr))}.vpn-fleet-resilience,.vpn-fleet-plan{padding:10px}}
+
+.vpn-deploy-panel,.vpn-deploy-job,.vpn-deploy-images{min-width:0;overflow-wrap:anywhere}
+.vpn-deploy-panel{padding:12px;border:1px solid var(--line-soft,#294252);border-radius:14px;background:var(--panel,#102538)}
+.vpn-deploy-panel>summary{cursor:pointer;font-weight:650;min-height:26px}
+.vpn-deploy-panel>div{display:grid;gap:10px;margin-top:10px}
+.vpn-deploy-job{display:grid;gap:8px;padding:12px}
+.vpn-deploy-job input{max-width:100%;min-width:0}
+.vpn-deploy-images{font-size:12px;line-height:1.5}
+.vpn-deploy-job .vpn-fleet-actions{display:flex;flex-wrap:wrap;gap:8px}
+.vpn-deploy-job .vpn-fleet-actions button{flex:1 1 145px}
+.vpn-deploy-job .vpn-fleet-actions button:disabled{opacity:.55}
