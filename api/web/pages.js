@@ -436,7 +436,7 @@
   verificationPanel.hidden=dashboardVerification.hidden;
   if(verificationPanel.hidden){verificationPanel.open=false;delete verificationPanel.dataset.autoOpened;}else if(!verificationPanel.dataset.autoOpened){verificationPanel.open=true;verificationPanel.dataset.autoOpened='true';}
   metrics('dashboard',[]);
-  if(state.route==='dashboard'){void window.pushokGrowth.overview(dashboardReferral);}
+  if(state.route==='dashboard'){void window.pushokGrowth.overview(dashboardReferral);void refreshTeamCount();}
 
   metrics('channels',[]);
   metrics('campaigns',[]);
