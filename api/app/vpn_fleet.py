@@ -29,7 +29,7 @@ BRIDGE_URL = 'https://pushok.shop/shop/api/admin/wg-fleet/bridge'
 Action = Literal['create', 'update', 'check', 'state', 'drain', 'retry', 'policy',
                  'probe_enroll', 'probe_revoke', 'probe_setup',
                  'observer_host_enroll', 'observer_host_revoke',
-                 'observer_host_jobs', 'observer_host_cancel', 'deploy_approve', 'deploy_reject']
+                 'observer_host_jobs', 'observer_host_cancel', 'deploy_approve', 'deploy_reject', 'deploy_admit']
 
 
 def developer(user):
@@ -154,11 +154,11 @@ class ProbeRevoke(ProbeNode):
     generation: int = Field(ge=1)
 
 
-DEPLOY_ACTIONS = frozenset({'deploy_approve','deploy_reject'})
+DEPLOY_ACTIONS = frozenset({'deploy_approve','deploy_reject','deploy_admit'})
 DEPLOY_STAGES = frozenset({'running','bootstrap_needs_review','api_key_needs_review',
     'dns_pending','dns_needs_review','public_dns_pending','https_preflight_needs_review',
     'https_needs_review','tls_pending','shop_api_needs_review',
-    'awaiting_independent_traffic_acceptance','controller_needs_review'})
+    'awaiting_independent_traffic_acceptance','controller_needs_review','admitted'})
 
 
 class DeployDecision(BaseModel):
@@ -176,6 +176,11 @@ class DeployDecision(BaseModel):
         return value
 
 
+class DeployAdmission(DeployDecision):
+    server_version: int = Field(ge=1,le=9007199254740990)
+    routing_version: int = Field(ge=1,le=9007199254740990)
+
+
 class Command(BaseModel):
     model_config = ConfigDict(extra='forbid')
     request_id: UUID
@@ -185,7 +190,7 @@ class Command(BaseModel):
 SCHEMAS = {'create': Create, 'update': Update, 'check': NodeId, 'state': State,
            'drain': Drain, 'retry': NodeId, 'policy': Policy,
            'probe_enroll': ProbeNode, 'probe_revoke': ProbeRevoke, 'probe_setup': ProbeNode,
-           'deploy_approve':DeployDecision,'deploy_reject':DeployDecision,
+           'deploy_approve':DeployDecision,'deploy_reject':DeployDecision,'deploy_admit':DeployAdmission,
            **vpn_observer_hosts.SCHEMAS}
 ERRORS = {
     'wg_fleet_disabled', 'wg_fleet_management_disabled', 'wg_fleet_invalid_input',
@@ -205,7 +210,7 @@ ERRORS = {
     'wg_fleet_upgrade_required',
 }
 ERRORS.update(vpn_observer_hosts.ERRORS)
-ERRORS.update({'deploy_offer_changed','deploy_offer_missing','deploy_offer_not_approved','deploy_upgrade_required'})
+ERRORS.update({'deploy_offer_changed','deploy_offer_missing','deploy_offer_not_approved','deploy_upgrade_required','deploy_admission_blocked'})
 ERROR_ALIASES = {'NoHealthyCapacity': 'wg_fleet_no_capacity',
                  'RemoteRevokeUnconfirmed': 'wg_fleet_remote_revoke_unconfirmed',
                  'PeerPreparationFailed': 'wg_fleet_peer_preparation_failed',
@@ -583,6 +588,22 @@ def deploy_job(value):
                 (not isinstance(result['stage'],str) or result['stage'] not in DEPLOY_STAGES))
             or (result['decision']!='approved' and result['stage'] is not None)):
         raise ValueError('deploy_state')
+    if 'admission' in value:
+        proof=value['admission']
+        if result['stage']!='awaiting_independent_traffic_acceptance' or not isinstance(proof,dict):
+            raise ValueError('deploy_admission')
+        sid=safe_identity(proof.get('server_id'))
+        server_version=positive_integer(proof.get('server_version'))
+        routing_version=positive_integer(proof.get('routing_version'))
+        blockers=proof.get('blockers')
+        known=READINESS_BLOCKERS|{'deploy_node_changed','deploy_api_stale'}
+        if (not sid or server_version is None or routing_version is None
+                or type(proof.get('ready')) is not bool or not isinstance(blockers,list)
+                or any(not isinstance(code,str) or code not in known for code in blockers)
+                or proof['ready']!= (not blockers)):
+            raise ValueError('deploy_admission')
+        result['admission']={'server_id':sid,'server_version':server_version,
+                             'routing_version':routing_version,'ready':proof['ready'],'blockers':blockers}
     return result
 
 
@@ -613,9 +634,10 @@ def project(action, value, include_settings, requested=None):
         if not include_settings or not isinstance(requested,dict):
             raise ValueError('developer_only')
         job=deploy_job(value.get('job'))
-        expected='approved' if action=='deploy_approve' else 'rejected'
+        expected='rejected' if action=='deploy_reject' else 'approved'
         if (job['id']!=requested.get('id') or job['ip']!=requested.get('confirm_ip')
-                or job['decision']!=expected or job['version']<=requested.get('version',0)):
+                or job['decision']!=expected or job['version']<=requested.get('version',0)
+                or (action=='deploy_admit' and job['stage']!='admitted')):
             raise ValueError('deploy_decision_mismatch')
         return {'job':job}
     if action in vpn_observer_hosts.ACTIONS:
