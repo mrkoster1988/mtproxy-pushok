@@ -3397,6 +3397,22 @@ def set_home_banner(data: home_banner.Banner, admin=Depends(require_admin)):
     except OSError as exc:
         raise HTTPException(status_code=503, detail='Не удалось сохранить текст главной') from exc
 
+from . import design_blocks
+
+@app.get('/api/v1/design-blocks')
+def get_design_blocks(response: Response, user=Depends(get_current_user)):
+    response.headers['Cache-Control'] = 'private, no-store'
+    return design_blocks.read()
+
+@app.put('/api/v1/admin/design-blocks')
+def set_design_blocks(data: design_blocks.DesignBlocks, response: Response,
+                      admin=Depends(require_admin)):
+    response.headers['Cache-Control'] = 'private, no-store'
+    try:
+        return design_blocks.save(data)
+    except OSError as exc:
+        raise HTTPException(status_code=503, detail='Не удалось сохранить оформление') from exc
+
 from .verified_profiles import router_for as verified_profiles_router
 app.include_router(verified_profiles_router(lambda: DATABASE_URL, get_current_user, require_admin))
 
