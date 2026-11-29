@@ -65,6 +65,20 @@ class UpdaterTests(unittest.TestCase):
         check.assert_called_once_with('2.56')
         self.assertEqual(len(commands), 2)
 
+    def test_unexpected_running_api_version_blocks_release(self):
+        """A running container with unknown version must never trigger a blind update."""
+        container = 'a' * 64
+
+        def fake_process(command, **kwargs):
+            if command[:2] == [sys.executable, 'scripts/installer_runtime.py']:
+                return subprocess.CompletedProcess(command, 0, stdout=container + '\\n')
+            self.assertEqual(command[:3], ['docker', 'exec', container])
+            return subprocess.CompletedProcess(command, 0, stdout='unexpected-version\\n')
+
+        with patch.object(updater.subprocess, 'run', side_effect=fake_process):
+            with self.assertRaisesRegex(ValueError, 'invalid_version'):
+                updater.running_api_version()
+
     def test_stopped_api_blocks_unattended_release_check(self):
         with patch.object(updater.subprocess, 'run', return_value=subprocess.CompletedProcess(
                 ['compose', 'ps'], 0, stdout='')):
