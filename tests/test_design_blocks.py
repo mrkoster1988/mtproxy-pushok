@@ -27,6 +27,7 @@ class DesignBlocksTests(unittest.TestCase):
                         'role': role, 'id': 'test'
                     }
                     self.assertEqual(client.get('/api/v1/design-blocks').json(), default)
+                    self.assertEqual(client.get('/api/v1/admin/design-blocks').status_code, 403)
                     self.assertEqual(client.put('/api/v1/admin/design-blocks', json=default).status_code, 403)
 
                 main.app.dependency_overrides[main.get_current_user] = lambda: {
@@ -50,9 +51,15 @@ class DesignBlocksTests(unittest.TestCase):
                                  'Внимание!\\nПроверьте подключение.')
                 self.assertEqual(client.get('/api/v1/design-blocks').json(), saved.json())
                 self.assertEqual(design_blocks.read(), saved.json())
+                self.assertEqual(client.get('/api/v1/admin/design-blocks').json(), saved.json())
                 self.assertEqual(client.get('/api/v1/design-blocks').headers['cache-control'],
                                  'private, no-store')
                 self.assertEqual(client.put('/api/v1/admin/design-blocks', json=default).status_code, 200)
                 self.assertEqual(design_blocks.read(), default)
+                draft = {**default, 'vpn_announcement_text': 'Черновик для администратора'}
+                self.assertEqual(client.put('/api/v1/admin/design-blocks', json=draft).status_code, 200)
+                self.assertEqual(client.get('/api/v1/admin/design-blocks').json()['vpn_announcement_text'],
+                                 draft['vpn_announcement_text'])
+                self.assertEqual(client.get('/api/v1/design-blocks').json()['vpn_announcement_text'], '')
             finally:
                 main.app.dependency_overrides.clear()
