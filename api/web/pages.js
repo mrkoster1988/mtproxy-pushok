@@ -9,7 +9,7 @@
  function dataKey(){return JSON.stringify([state.campaigns,channels,tariffs,nodes,operatorCampaigns,me]);}
  function refreshLivePanels(){
   if(state.route==='moderation'&&me?.role==='moderator')void window.pushokModeratorQueue.render();
-  if(state.route==='dashboard'){void window.pushokGrowth.overview(dashboardReferral);}
+  if(state.route==='dashboard'){void window.pushokGrowth.overview(dashboardReferral);void refreshTeamCount();}
   pages[state.route]?.querySelectorAll('[data-promotion-campaign]').forEach(panel=>void updatePromotionPanel(panel));
  }
  const routes={
@@ -198,7 +198,28 @@
   finally{if(version===subscriptionEpoch)verifySubscription.disabled=false;}
  }
  const promoteChannel=link('Продвигать канал','create');promoteChannel.classList.add('dashboard-promote-channel');heroActions.append(connectProxy,subscription);
- heroActions.append(window.pushokVpn.androidDownloadLink());content.campaigns.append(promoteChannel);
+ const teamCount=el('p',undefined,'dashboard-team-count');
+ const teamTotal=el('span','—'),teamDaily=el('em','(за сутки — …)');
+ teamCount.append(document.createTextNode('В нашей команде — '),teamTotal,document.createTextNode(' чел. '),teamDaily);
+ teamCount.setAttribute('aria-live','polite');
+ heroActions.append(teamCount,window.pushokVpn.androidDownloadLink());content.campaigns.append(promoteChannel);
+ let teamCountRequest=null;
+ async function refreshTeamCount(){
+  if(teamCountRequest)return teamCountRequest;
+  const currentSession=token;
+  teamCountRequest=(async()=>{
+   try{
+    const data=await api('/hall/team-count');
+    if(currentSession!==token||!teamCount.isConnected)return;
+    teamTotal.textContent=String(data.total);
+    teamDaily.textContent='(за сутки — '+data.last_day+')';
+   }catch(_error){
+    if(currentSession!==token)return;
+    teamTotal.textContent='—';teamDaily.textContent='(данные недоступны)';
+   }
+  })();
+  try{await teamCountRequest;}finally{teamCountRequest=null;}
+ }
  const dashboardMascot=el('img');dashboardMascot.src='/assets/pushok-pencil.png';dashboardMascot.alt='Пушок — кот в бирюзовом худи';dashboardMascot.width=240;dashboardMascot.height=258;
  dashboardHero.append(heroCopy,dashboardMascot,heroActions);
  const dashboardIntro=el('div',undefined,'dashboard-intro'),dashboardReferral=el('div');dashboardReferral.id='dashboard-referral';dashboardIntro.append(dashboardReferral,dashboardHero);pages.dashboard.insertBefore(dashboardIntro,stats.dashboard);
