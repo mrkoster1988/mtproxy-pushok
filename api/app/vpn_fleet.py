@@ -594,13 +594,13 @@ def deploy_job(value):
             raise ValueError('deploy_admission')
         sid=safe_identity(proof.get('server_id'))
         server_version=positive_integer(proof.get('server_version'))
-        routing_version=positive_integer(proof.get('routing_version'))
+        routing_version=count_value(proof.get('routing_version'))
         blockers=proof.get('blockers')
         known=READINESS_BLOCKERS|{'deploy_node_changed','deploy_api_stale'}
         if (not sid or server_version is None or routing_version is None
                 or type(proof.get('ready')) is not bool or not isinstance(blockers,list)
                 or any(not isinstance(code,str) or code not in known for code in blockers)
-                or proof['ready']!= (not blockers)):
+                or proof['ready']!= (not blockers) or (proof['ready'] and routing_version==0)):
             raise ValueError('deploy_admission')
         result['admission']={'server_id':sid,'server_version':server_version,
                              'routing_version':routing_version,'ready':proof['ready'],'blockers':blockers}
