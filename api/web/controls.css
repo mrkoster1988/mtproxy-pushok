@@ -247,10 +247,11 @@ body.cabinet-mode .vpn-policy-card .vpn-format button{width:auto;min-width:32px;
 .dashboard-flow-download small { color: #22553c; font-size: .72em; }
 .dashboard-flow-download:focus-visible { outline: 2px solid #a8ffd0; outline-offset: 3px; }
 .dashboard-flow-download:hover { filter: brightness(1.1); }
-.cabinet-mode .vpn-stack > .dashboard-flow-download {
+.cabinet-mode .vpn-stack > .dashboard-download-actions {
   box-sizing: border-box;
   width: 100%;
-  min-height: 44px;
+  max-width: 390px;
+  margin: 0 auto 8px;
 }
 .cabinet-mode .vpn-card.vpn-premium {
   border-color: #aa8541;

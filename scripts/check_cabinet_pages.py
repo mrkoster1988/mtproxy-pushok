@@ -1038,9 +1038,26 @@ def main():
                     vpn_page=mini.locator('[data-page=vpn]')
                     expect(vpn_page.locator('.vpn-inline-offers .vpn-plan')).to_have_count(3)
                     expect(vpn_page.locator('.vpn-card details')).to_have_js_property('open',True)
-                    download=vpn_page.locator('.vpn-card + .dashboard-flow-download')
+                    download=vpn_page.locator('.vpn-card + .dashboard-download-actions .dashboard-flow-download')
                     expect(download).to_have_attribute('href','/api/v1/vpn/flow.apk')
-                    expect(vpn_page.locator('.dashboard-flow-download + .vpn-inline-offers')).to_be_visible()
+                    iphone=vpn_page.locator('.vpn-card + .dashboard-download-actions .dashboard-iphone-soon')
+                    expect(iphone).to_be_visible()
+                    expect(iphone).to_be_disabled()
+                    expect(iphone).to_have_attribute('aria-label','iPhone — в разработке')
+                    expect(iphone).to_have_css('color','rgb(74, 39, 8)')
+                    for width in (320,390,430):
+                        mini.set_viewport_size({'width':width,'height':844})
+                        assert vpn_page.evaluate("""node=>{
+                            const row=node.querySelector('.dashboard-download-actions');
+                            const android=row.querySelector('.dashboard-flow-download').getBoundingClientRect();
+                            const ios=row.querySelector('.dashboard-iphone-soon').getBoundingClientRect();
+                            const parent=row.getBoundingClientRect();
+                            return Math.abs(android.top-ios.top)<1 && Math.abs(android.height-ios.height)<1 &&
+                                Math.abs(android.width-ios.width)<1 && ios.left>=android.right &&
+                                android.left>=parent.left-1 && ios.right<=parent.right+1;
+                        }"""), width
+                    mini.set_viewport_size({'width':390,'height':844})
+                    expect(vpn_page.locator('.dashboard-download-actions + .vpn-inline-offers')).to_be_visible()
                     expect(vpn_page.get_by_role('link',name='Продлить')).to_have_count(0)
                     expect(vpn_page.get_by_role('link',name='Моя подписка в Telegram')).to_have_count(0)
                     expect(vpn_page.locator('.vpn-usage,.vpn-directory')).to_have_count(0)

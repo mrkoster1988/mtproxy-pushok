@@ -119,6 +119,17 @@ window.pushokVpn = (() => {
     });
     return link;
   }
+  // Shared download controls on the MTProxy home screen and the VPN tab.
+  function flowDownloadActions(){
+    const row=el('div',undefined,'dashboard-download-actions');
+    const iphone=el('button',undefined,'dashboard-iphone-soon');
+    iphone.type='button';
+    iphone.disabled=true;
+    iphone.setAttribute('aria-label','iPhone — в разработке');
+    iphone.append(el('span','iPhone'),el('small','В разработке'));
+    row.append(androidDownloadLink(),iphone);
+    return row;
+  }
   function download() {
     const url=new URL('/api/v1/vpn/flow.apk',location.origin).href;
     const app=window.Telegram?.WebApp;
@@ -430,7 +441,7 @@ window.pushokVpn = (() => {
       const row=selected||(own?data.personal:null);
       host.replaceChildren();
       if(!admin||!directory)host.append(card(row,subject,own&&directory?'Моя подписка':'VPN · Pushok Flow',own,admin,reload));
-      if(own&&directory&&!admin)host.append(androidDownloadLink());
+      if(own&&directory&&!admin)host.append(flowDownloadActions());
       if(directory&&admin){
         const settings=el('a','Настройки VPN','ui-button');settings.href='#/management/vpn';
         const servers=el('a','Серверы','ui-button');servers.href='#/vpn/servers';
@@ -453,7 +464,7 @@ window.pushokVpn = (() => {
         const retry=button('Обновить сведения',reload);
         host.replaceChildren(el('p','Не удалось загрузить сведения о подписке.','muted'),retry);
         if(own&&directory&&staff()){const servers=el('a','Серверы','ui-button');servers.href='#/vpn/servers';host.append(servers);}
-        if(own&&directory&&!staff()){host.append(androidDownloadLink());offers();}
+        if(own&&directory&&!staff()){host.append(flowDownloadActions());offers();}
         else if(own&&!directory&&staff())host.append(renewLink());
       }
     }
@@ -462,5 +473,5 @@ window.pushokVpn = (() => {
     if (id !== me?.id && !staff()) return;
     const block = el('div',undefined,'vpn-profile'); target.append(block); void show(block,id,false);
   }
-  return {androidDownloadLink,download,load:(target,section)=>{if(section==='servers')return window.pushokVpnFleet.show(target);if(section==='messages')return window.pushokVpnHistory.show(target,location.hash.split('/')[3]);if(section==='renew')return window.pushokVpnRenew.show(target);reset();return show(target,me?.id,true);},historyBack:()=>historyFrom,renewBack:()=>renewFrom,badge,profile,reset};
+  return {androidDownloadLink,flowDownloadActions,download,load:(target,section)=>{if(section==='servers')return window.pushokVpnFleet.show(target);if(section==='messages')return window.pushokVpnHistory.show(target,location.hash.split('/')[3]);if(section==='renew')return window.pushokVpnRenew.show(target);reset();return show(target,me?.id,true);},historyBack:()=>historyFrom,renewBack:()=>renewFrom,badge,profile,reset};
 })();

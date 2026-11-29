@@ -202,13 +202,7 @@
  const teamTotal=el('span','—'),teamDaily=el('em','(за сутки — …)');
  teamCount.append(document.createTextNode('В нашей команде — '),teamTotal,document.createTextNode(' чел. '),teamDaily);
  teamCount.setAttribute('aria-live','polite');teamCount.hidden=true;
- const downloadActions=el('div',undefined,'dashboard-download-actions');
- const iphoneSoon=el('button',undefined,'dashboard-iphone-soon');
- iphoneSoon.type='button';iphoneSoon.disabled=true;
- iphoneSoon.setAttribute('aria-label','iPhone — в разработке');
- iphoneSoon.append(el('span','iPhone'),el('small','В разработке'));
- downloadActions.append(window.pushokVpn.androidDownloadLink(),iphoneSoon);
- heroActions.append(teamCount,downloadActions);content.campaigns.append(promoteChannel);
+ heroActions.append(teamCount,window.pushokVpn.flowDownloadActions());content.campaigns.append(promoteChannel);
  let teamCountRequest=null;
  async function refreshTeamCount(){
   if(teamCountRequest)return teamCountRequest;
