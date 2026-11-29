@@ -29,7 +29,7 @@ BRIDGE_URL = 'https://pushok.shop/shop/api/admin/wg-fleet/bridge'
 Action = Literal['create', 'update', 'check', 'state', 'drain', 'retry', 'policy',
                  'probe_enroll', 'probe_revoke', 'probe_setup',
                  'observer_host_enroll', 'observer_host_revoke',
-                 'observer_host_jobs', 'observer_host_cancel']
+                 'observer_host_jobs', 'observer_host_cancel', 'observer_host_batch_cancel']
 
 
 def developer(user):
@@ -245,7 +245,7 @@ def safe_identity(value):
 
 
 SEPARATIONS = frozenset({'any', 'different_provider', 'different_failure_domain'})
-CAPABILITIES = ('drain_plan', 'standby_separation', 'topology', 'observer_hosts')
+CAPABILITIES = ('drain_plan', 'standby_separation', 'topology', 'observer_hosts', 'observer_host_rollouts')
 PLAN_COUNTS = ('primary_active', 'primary_pending', 'technical_devices', 'ready_standby',
                'standby_preparing', 'busy_accounts', 'new_slots_needed', 'capacity_shortfall',
                'standby_only_accounts', 'peers_to_revoke')
@@ -535,11 +535,14 @@ def project(action, value, include_settings, requested=None):
         if not isinstance(value.get('nodes'), list) or not isinstance(value.get('operations'), list):
             raise ValueError('snapshot')
         supported = capabilities(value.get('capabilities'))
-        hosts = vpn_observer_hosts.snapshot(value.get('observer_hosts')) if supported['observer_hosts'] else []
+        hosts = vpn_observer_hosts.snapshot(value.get('observer_hosts'),
+                    require_batches=supported['observer_host_rollouts']) if supported['observer_hosts'] else []
         return {'nodes': [node(row, include_settings) for row in value['nodes']],
                 'operations': [operation(row) for row in value['operations']],
                 'policy': policy(value.get('policy')), 'can_manage': include_settings,
                 'capabilities': supported, 'observer_hosts': hosts}
+    if action == vpn_observer_hosts.PLAN_ACTION:
+        return vpn_observer_hosts.project(action, value, requested, BRIDGE_URL)
     if action in vpn_observer_hosts.ACTIONS:
         if not include_settings:
             raise ValueError('developer_only')
@@ -598,7 +601,7 @@ def _relay(action, user, payload=None, request_id=None):
                 headers={'Content-Type': 'application/json', 'X-Pushok-Management': stamp + ':' + signature},
                 timeout=(3, 35), allow_redirects=False)
         if response.status_code not in (200, 201, 202):
-            if response.status_code in (400, 401, 403, 404, 409, 422, 502, 503):
+            if response.status_code in (400, 401, 403, 404, 409, 422, 429, 502, 503):
                 try:
                     problem = response.json()
                     detail = problem.get('detail') if isinstance(problem, dict) else None
@@ -629,19 +632,25 @@ def relay(action, user, payload=None, request_id=None):
         required.add('standby_separation')
     if action in ('create', 'update') and {'provider', 'failure_domain'} & supplied.keys():
         required.add('topology')
-    if action in vpn_observer_hosts.ACTIONS:
+    if action in vpn_observer_hosts.ACTIONS or action == vpn_observer_hosts.PLAN_ACTION:
         required.add('observer_hosts')
+    rollout = (action in vpn_observer_hosts.ROLLOUT_ACTIONS
+               or (action == 'observer_host_jobs' and 'plan_token' in supplied))
+    if rollout:
+        required.add('observer_host_rollouts')
     if required:
         observed = json.loads(_relay('snapshot', user).body)['capabilities']
-        if not all(observed[key] for key in required):
-            raise HTTPException(409, 'wg_observer_host_upgrade_required' if action in vpn_observer_hosts.ACTIONS
+        if not all(observed.get(key) is True for key in required):
+            raise HTTPException(409, 'wg_observer_host_rollout_upgrade_required' if rollout else
+                                'wg_observer_host_upgrade_required' if action in vpn_observer_hosts.ACTIONS
                                 else 'wg_fleet_upgrade_required')
     return _relay(action, user, payload, request_id)
 
 
 def payload_for(action, data):
     try:
-        model = SCHEMAS[action].model_validate(data)
+        schema = vpn_observer_hosts.Plan if action == vpn_observer_hosts.PLAN_ACTION else SCHEMAS[action]
+        model = schema.model_validate(data)
     except ValidationError:
         # Pydantic input errors may contain submitted tokens; return only a safe code.
         raise HTTPException(422, 'wg_fleet_invalid_input') from None
@@ -681,6 +690,17 @@ def router_for(current_user):
         except ValidationError:
             raise HTTPException(422, 'wg_fleet_invalid_input') from None
         return relay('drain_plan', user, payload)
+
+    @router.post('/observer_host_plan')
+    def observer_host_preview(data: Any = Body(default=None), user=Depends(current_user)):
+        if not is_staff(user):
+            raise HTTPException(403, 'admin_required')
+        try:
+            envelope = PlanRequest.model_validate(data)
+            payload = vpn_observer_hosts.Plan.model_validate(envelope.payload).model_dump(exclude_none=True)
+        except ValidationError:
+            raise HTTPException(422, 'wg_fleet_invalid_input') from None
+        return relay(vpn_observer_hosts.PLAN_ACTION, user, payload)
 
     @router.post('/{action}')
     def change(action: Action, data: Any = Body(default=None), user=Depends(current_user)):

@@ -532,7 +532,7 @@ const separations={any:'Любой другой сервер',different_provider
       content.append(nodes,operations,live);
       const cards=new Map();
       function updateSnapshot(next){
-        observerHosts?.update(next.observer_hosts,next.capabilities?.observer_hosts);
+        observerHosts?.update(next.observer_hosts,next.capabilities?.observer_hosts,next.capabilities?.observer_host_rollouts);
         summary.replaceChildren(fact('Всего узлов',String(next.nodes.length)),fact('Панель отвечает',String(next.nodes.filter(node=>node.health==='ok').length)),fact('Готовы к выдаче',String(next.nodes.filter(node=>node.readiness?.eligible_for_new===true).length)));
         for(const row of next.nodes){
           if(cards.has(row.id))cards.get(row.id).paint(row);
