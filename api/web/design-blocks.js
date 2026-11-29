@@ -69,8 +69,9 @@ window.pushokDesignBlocks=(()=>{
     fields.disabled=true;status.textContent='Загружаем настройки…';
     const currentSession=token;
     try{
-      const options=await read();
+      const options=await api('/admin/design-blocks');
       if(currentSession!==token||!element.isConnected)return;
+      saved={session:currentSession,data:options,until:Date.now()+freshFor};
       team.checked=options.team_count_enabled;
       enabled.checked=options.vpn_announcement_enabled;
       body.value=options.vpn_announcement_text||'';
