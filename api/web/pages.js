@@ -201,7 +201,7 @@
  const teamCount=el('p',undefined,'dashboard-team-count');
  const teamTotal=el('span','—'),teamDaily=el('em','(за сутки — …)');
  teamCount.append(document.createTextNode('В нашей команде — '),teamTotal,document.createTextNode(' чел. '),teamDaily);
- teamCount.setAttribute('aria-live','polite');
+ teamCount.setAttribute('aria-live','polite');teamCount.hidden=true;
  heroActions.append(teamCount,window.pushokVpn.androidDownloadLink());content.campaigns.append(promoteChannel);
  let teamCountRequest=null;
  async function refreshTeamCount(){
@@ -209,12 +209,17 @@
   const currentSession=token;
   teamCountRequest=(async()=>{
    try{
+    const design=await window.pushokDesignBlocks.read();
+    if(currentSession!==token||!teamCount.isConnected)return;
+    teamCount.hidden=!design.team_count_enabled;
+    if(teamCount.hidden)return;
     const data=await api('/hall/team-count');
     if(currentSession!==token||!teamCount.isConnected)return;
     teamTotal.textContent=String(data.total);
     teamDaily.textContent='(за сутки — '+data.last_day+')';
    }catch(_error){
     if(currentSession!==token)return;
+    teamCount.hidden=true;
     teamTotal.textContent='—';teamDaily.textContent='(данные недоступны)';
    }
   })();
@@ -714,7 +719,7 @@
   searchForm.hidden=name!=='campaigns';
   updatePanel.hidden=me.role!=='admin';
   if(me.role==='admin'&&['profile','dashboard'].includes(name))refreshSoftware();
-  if(name==='management'){window.pushokInterface.settings();window.pushokInterface.showManagement(section);if(section==='ai-bot')void window.pushokSupport.showBotSettings($('support-bot-settings'));else if(section==='vpn')void window.pushokVpnSettings.show($('vpn-settings-center'));else if(previousRoute!=='management')run(loadAdminSettings);else if(section==='payments')run(()=>renderSBPReview());}
+  if(name==='management'){window.pushokInterface.settings();window.pushokInterface.showManagement(section);if(section==='design')void window.pushokDesignBlocks.form();else if(section==='ai-bot')void window.pushokSupport.showBotSettings($('support-bot-settings'));else if(section==='vpn')void window.pushokVpnSettings.show($('vpn-settings-center'));else if(previousRoute!=='management')run(loadAdminSettings);else if(section==='payments')run(()=>renderSBPReview());}
   if(name==='profile')window.pushokDeveloper.open(aboutDeveloper);
   if(name==='profile'&&['management','settings'].includes(section))$('profile-'+section)?.scrollIntoView({block:'start',behavior:'instant'});
   if(miniAppMode)window.pushokMiniApp.syncNavigation();
