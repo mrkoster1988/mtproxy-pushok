@@ -52,6 +52,13 @@ def observations():
                 data = response.json()
             if not isinstance(data, dict) or not isinstance(data.get('accounts'), dict) or type(data.get('sampled_at')) is not int:
                 raise ValueError('schema')
+            for subject, account in data['accounts'].items():
+                if not isinstance(subject, str) or str(UUID(subject)) != subject or not isinstance(account, dict):
+                    raise ValueError('account')
+                if account.get('last_seen') is not None and type(account['last_seen']) is not int:
+                    raise ValueError('last_seen')
+                if account.get('endpoint_ip') is not None and not isinstance(account['endpoint_ip'], str):
+                    raise ValueError('endpoint_ip')
         except (ValueError, requests.RequestException):
             _sample, _expires = None, time.monotonic() + 5
             raise HTTPException(503, 'vpn_observations_unavailable') from None
@@ -85,7 +92,10 @@ def change_subscription(actor, subject, change):
                 headers={'Content-Type':'application/json', 'X-Pushok-Management':stamp + ':' + sig.hex()},
                 timeout=(3, 45), allow_redirects=False)
         if response.status_code in (404, 409, 422, 502, 503):
-            detail = response.json().get('detail')
+            error = response.json()
+            if not isinstance(error, dict):
+                raise ValueError('schema')
+            detail = error.get('detail')
             if response.status_code == 409 and isinstance(detail, dict) and detail.get('code') == 'vpn_order_issuing':
                 order_id = detail.get('order_id')
                 if isinstance(order_id, str) and re.fullmatch(r'[a-zA-Z0-9_-]{1,100}', order_id):
