@@ -55,6 +55,8 @@ class UpdaterTests(unittest.TestCase):
                 return subprocess.CompletedProcess(command, 0, stdout=container + '\n')
             self.assertEqual(command[:3], ['docker', 'exec', container])
             self.assertIn('/srv/mtproxy-pushok/app/main.py', command[-1])
+            self.assertIn("r'(?m)^\\s*version", command[-1])
+            self.assertNotIn("r'(?m)^\\\\s*version", command[-1])
             return subprocess.CompletedProcess(command, 0, stdout='2.56\n')
 
         with patch.object(updater.subprocess, 'run', side_effect=fake_process), \
