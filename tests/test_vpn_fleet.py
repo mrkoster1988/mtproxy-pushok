@@ -212,7 +212,7 @@ class FleetBridge(TestCase):
         self.reply = self.session.post.return_value
         self.reply.status_code = 200
         self.capability_reply = MagicMock(status_code=200)
-        self.capability_reply.json.return_value = {'nodes': [], 'operations': [],
+        self.capability_reply.json.return_value = {'nodes': [], 'operations': [], 'observer_hosts': [],
             'policy': {'enabled': True, 'version': 1},
             'capabilities': {key: True for key in vpn_fleet.CAPABILITIES}}
 
@@ -235,7 +235,8 @@ class FleetBridge(TestCase):
         self.assertEqual(json.loads(self.call().body)['capabilities'], dict.fromkeys(vpn_fleet.CAPABILITIES, False))
         self.reply.json.return_value = {**snapshot, 'capabilities': {'topology': True, 'token': 'never-export'}}
         result = json.loads(self.call().body)
-        self.assertEqual(result['capabilities'], {'drain_plan': False, 'standby_separation': False, 'topology': True})
+        self.assertEqual(result['capabilities'], {'drain_plan': False, 'standby_separation': False,
+                                                  'topology': True, 'observer_hosts': False})
         self.assertNotIn('never-export', json.dumps(result))
 
     def test_new_actions_require_one_authenticated_capability_read_before_any_mutation(self):
@@ -253,6 +254,7 @@ class FleetBridge(TestCase):
                     snapshot = {'nodes': [], 'operations': [], 'policy': {'enabled': True, 'version': 1}}
                     if supported:
                         snapshot['capabilities'] = dict.fromkeys(vpn_fleet.CAPABILITIES, True)
+                        snapshot['observer_hosts'] = []
                     self.capability_reply.json.return_value = snapshot
                     self.reply.json.return_value = result
                     rid = None if action == 'drain_plan' else UUID(int=31)
