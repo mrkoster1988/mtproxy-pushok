@@ -236,7 +236,8 @@ class FleetBridge(TestCase):
         self.reply.json.return_value = {**snapshot, 'capabilities': {'topology': True, 'token': 'never-export'}}
         result = json.loads(self.call().body)
         self.assertEqual(result['capabilities'], {'drain_plan': False, 'standby_separation': False,
-                                                  'topology': True, 'observer_hosts': False})
+                                                  'topology': True, 'observer_hosts': False,
+                                                  'observer_host_rollouts': False})
         self.assertNotIn('never-export', json.dumps(result))
 
     def test_new_actions_require_one_authenticated_capability_read_before_any_mutation(self):
