@@ -3402,6 +3402,15 @@ from . import design_blocks
 @app.get('/api/v1/design-blocks')
 def get_design_blocks(response: Response, user=Depends(get_current_user)):
     response.headers['Cache-Control'] = 'private, no-store'
+    data = design_blocks.read()
+    # Unpublished announcement drafts remain visible only to administrators.
+    if not data['vpn_announcement_enabled']:
+        data['vpn_announcement_text'] = ''
+    return data
+
+@app.get('/api/v1/admin/design-blocks')
+def get_admin_design_blocks(response: Response, admin=Depends(require_admin)):
+    response.headers['Cache-Control'] = 'private, no-store'
     return design_blocks.read()
 
 @app.put('/api/v1/admin/design-blocks')
