@@ -36,7 +36,12 @@ def write_control(filename, data):
     Path(name).replace(CONTROL / filename)
 
 def status(state, **fields):
-    write_control('status.json', dict(state=state, at=datetime.now(timezone.utc).isoformat(), **fields))
+    at = datetime.now(timezone.utc).isoformat()
+    commit = fields.get('commit')
+    # Record verified completion separately; later failed attempts do not erase it.
+    if state == 'succeeded' and isinstance(commit, str) and re.fullmatch(r'[0-9a-f]{40}', commit):
+        write_control('deployed.json', {'commit': commit, 'at': at})
+    write_control('status.json', dict(state=state, at=at, **fields))
     try:
         publish_update_screen(ROOT, state, fields.get('stage'))
     except OSError:
@@ -118,9 +123,74 @@ print(versions[0])
     return installed
 
 
+def running_api_commit():
+    """Read the exact source SHA labeled on the currently running Compose API image."""
+    def private_run(command):
+        try:
+            proc = subprocess.run(
+                command, cwd=ROOT, timeout=20, text=True,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ValueError('running_api_commit_unavailable') from exc
+        if proc.returncode:
+            raise ValueError('running_api_commit_unavailable')
+        return proc.stdout.strip()
+
+    container = private_run([
+        sys.executable, 'scripts/installer_runtime.py', 'compose', 'ps', '-q', 'api'
+    ])
+    if not re.fullmatch(r'[0-9a-f]{12,64}', container):
+        raise ValueError('running_api_container_unavailable')
+    label = private_run([
+        'docker', 'inspect', '--format',
+        '{{ index .Config.Labels "org.opencontainers.image.revision" }}',
+        container,
+    ])
+    if label in ('', '<no value>', 'unknown'):
+        return None  # Legacy images have no source commit label.
+    if not re.fullmatch(r'[0-9a-f]{40}', label):
+        raise ValueError('running_api_commit_invalid')
+    return label
+
+
+def _legacy_deployed_commit():
+    """For unlabeled images prefer a completed deployment; otherwise use Git HEAD."""
+    for name in ('deployed.json', 'status.json'):
+        record = read_control(name)
+        if name == 'status.json' and record.get('state') != 'succeeded':
+            continue
+        commit = record.get('commit')
+        if isinstance(commit, str) and re.fullmatch(r'[0-9a-f]{40}', commit):
+            return commit
+    # Older installations may lack deployment records. A differing checkout
+    # may offer a candidate, whose fast-forward ancestry is verified by main().
+    commit = run('git', 'rev-parse', 'HEAD', capture=True).strip()
+    if not re.fullmatch(r'[0-9a-f]{40}', commit):
+        raise ValueError('local_checkout_commit_unavailable')
+    return commit
+
+
 def published_release():
     from app import releases
-    return releases.check(running_api_version())
+    release = releases.check(running_api_version())
+    # Changes to the published SHA can require a new image within one version.
+    if release.get('state') != 'current':
+        return release
+    target = release.get('commit')
+    if not isinstance(target, str) or not re.fullmatch(r'[0-9a-f]{40}', target):
+        release['state'] = 'unavailable'
+        return release
+    try:
+        installed = running_api_commit()
+        if installed is None:
+            installed = _legacy_deployed_commit()
+    except (OSError, ValueError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+        release['state'] = 'unavailable'
+        return release
+    if installed != target:
+        release['state'] = 'available'
+    return release
 
 
 def queue_automatic_update():
@@ -243,7 +313,9 @@ def main(recovery_target=None):
             run('bash', 'scripts/install_updater.sh', '--install-only')
             stage = "build"
             status('running', stage=stage)
-            run('python3', 'scripts/installer_runtime.py', 'compose', *profile, 'build')
+            build_args = (['--build-arg', 'PUSHOK_SOURCE_COMMIT=' + target]
+                          if re.fullmatch(r'[0-9a-f]{40}', target) else [])
+            run('python3', 'scripts/installer_runtime.py', 'compose', *profile, 'build', *build_args)
             stage = "migration"
             status('running', stage=stage)
             migrations = sorted(str(p.relative_to(ROOT)) for p in (ROOT / 'database').glob('*.sql') if not p.name.startswith('001_'))

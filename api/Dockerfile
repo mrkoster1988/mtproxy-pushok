@@ -15,6 +15,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 WORKDIR /srv/mtproxy-pushok
 
+# Exact source revision of the running image for safe unattended hotfix updates.
+ARG PUSHOK_SOURCE_COMMIT=unknown
+LABEL org.opencontainers.image.revision="${PUSHOK_SOURCE_COMMIT}"
+
 # Кириллица и знак рубля в изображениях подарочных сертификатов.
 RUN apt-get update && apt-get install -y --no-install-recommends fonts-dejavu-core \
     && rm -rf /var/lib/apt/lists/*
