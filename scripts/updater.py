@@ -154,6 +154,23 @@ def running_api_commit():
     return label
 
 
+def preserve_legacy_deployment():
+    """Before any new run, preserve the last v2.58 worker's successful SHA.
+
+    Older workers recorded only status.json, which would be overwritten by
+    status('running') / status('failed'). An immutable deployment marker keeps
+    their successful revision available even if a later build fails.
+    """
+    recorded = read_control('deployed.json').get('commit')
+    if isinstance(recorded, str) and re.fullmatch(r'[0-9a-f]{40}', recorded):
+        return
+    old = read_control('status.json')
+    commit = old.get('commit')
+    if old.get('state') == 'succeeded' and isinstance(commit, str) and re.fullmatch(r'[0-9a-f]{40}', commit):
+        at = old.get('at') if isinstance(old.get('at'), str) else datetime.now(timezone.utc).isoformat()
+        write_control('deployed.json', {'commit': commit, 'at': at})
+
+
 def _legacy_deployed_commit():
     """For unlabeled images prefer a completed deployment; otherwise use Git HEAD."""
     for name in ('deployed.json', 'status.json'):
@@ -249,6 +266,7 @@ def main(recovery_target=None):
                 if previous.get('state') == 'running':
                     status('failed', code='worker_interrupted', stage=previous.get('stage'))
             return
+        preserve_legacy_deployment()
         request = CONTROL / 'request.json'
         automatic_target = None
         if not recovery_target and '--bootstrap' not in sys.argv and not request.exists():

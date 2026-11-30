@@ -89,6 +89,38 @@ class UpdaterTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'running_api_version_unavailable'):
                 updater.running_api_version()
 
+    def test_v258_legacy_success_survives_failed_hotfix_build(self):
+        from app import releases
+        old, target = 'a' * 40, 'b' * 40
+        # Simulate the previous v2.58 worker: it had no deployed.json.
+        (self.root / '.control/status.json').write_text(
+            json.dumps({'state': 'succeeded', 'commit': old, 'at': '2026-11-30T00:00:00Z'})
+        )
+        self.assertFalse((self.root / '.control/deployed.json').exists())
+        self.request()
+        def fake_run(*args, capture=False):
+            self.commands.append(args)
+            if args == ('git', 'rev-parse', 'HEAD'):
+                return old + '\n'
+            if args == ('git', 'rev-parse', 'FETCH_HEAD'):
+                return target + '\n'
+            if 'build' in args:
+                raise RuntimeError('simulated_build_failure')
+            return ''
+        with patch.object(updater, 'run', side_effect=fake_run), \
+             self.assertRaisesRegex(RuntimeError, 'simulated_build_failure'):
+            updater.main()
+        self.assertEqual(updater.read_control('status.json')['state'], 'failed')
+        self.assertEqual(updater.read_control('deployed.json')['commit'], old)
+        # The checkout may now be at the target commit; that must never hide
+        # the fact that the old unlabeled Docker image is still running.
+        with patch.object(updater, 'running_api_version', return_value='2.59'), \
+             patch.object(updater, 'running_api_commit', return_value=None), \
+             patch.object(updater, 'run', return_value=target + '\n') as git, \
+             patch.object(releases, 'check', return_value={'state': 'current', 'commit': target}):
+            self.assertEqual(updater.published_release()['state'], 'available')
+            git.assert_not_called()
+
     def test_running_container_commit_label(self):
         image, sha = 'a' * 64, 'b' * 40
         commands = []
