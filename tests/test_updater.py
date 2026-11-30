@@ -89,6 +89,119 @@ class UpdaterTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'running_api_version_unavailable'):
                 updater.running_api_version()
 
+    def test_v258_legacy_success_survives_failed_hotfix_build(self):
+        from app import releases
+        old, target = 'a' * 40, 'b' * 40
+        # Simulate the previous v2.58 worker: it had no deployed.json.
+        (self.root / '.control/status.json').write_text(
+            json.dumps({'state': 'succeeded', 'commit': old, 'at': '2026-11-30T00:00:00Z'})
+        )
+        self.assertFalse((self.root / '.control/deployed.json').exists())
+        self.request()
+        def fake_run(*args, capture=False):
+            self.commands.append(args)
+            if args == ('git', 'rev-parse', 'HEAD'):
+                return old + '\n'
+            if args == ('git', 'rev-parse', 'FETCH_HEAD'):
+                return target + '\n'
+            if 'build' in args:
+                raise RuntimeError('simulated_build_failure')
+            return ''
+        with patch.object(updater, 'run', side_effect=fake_run), \
+             self.assertRaisesRegex(RuntimeError, 'simulated_build_failure'):
+            updater.main()
+        self.assertEqual(updater.read_control('status.json')['state'], 'failed')
+        self.assertEqual(updater.read_control('deployed.json')['commit'], old)
+        # The checkout may now be at the target commit; that must never hide
+        # the fact that the old unlabeled Docker image is still running.
+        with patch.object(updater, 'running_api_version', return_value='2.59'), \
+             patch.object(updater, 'running_api_commit', return_value=None), \
+             patch.object(updater, 'run', return_value=target + '\n') as git, \
+             patch.object(releases, 'check', return_value={'state': 'current', 'commit': target}):
+            self.assertEqual(updater.published_release()['state'], 'available')
+            git.assert_not_called()
+
+    def test_running_container_commit_label(self):
+        image, sha = 'a' * 64, 'b' * 40
+        commands = []
+        def fake_process(command, **kwargs):
+            commands.append(command)
+            self.assertIs(kwargs['stderr'], subprocess.DEVNULL)
+            if command[:2] == [sys.executable, 'scripts/installer_runtime.py']:
+                return subprocess.CompletedProcess(command, 0, stdout=image + '\n')
+            self.assertEqual(command[:3], ['docker', 'inspect', '--format'])
+            self.assertIn('org.opencontainers.image.revision', command[-2])
+            return subprocess.CompletedProcess(command, 0, stdout=sha + '\n')
+        with patch.object(updater.subprocess, 'run', side_effect=fake_process):
+            self.assertEqual(updater.running_api_commit(), sha)
+        self.assertEqual(len(commands), 2)
+
+    def test_same_version_old_image_still_offers_update_after_git_pull(self):
+        from app import releases
+        target, previous = 'a' * 40, 'b' * 40
+        with patch.object(updater, 'running_api_version', return_value='2.59'), \
+             patch.object(updater, 'running_api_commit', return_value=previous), \
+             patch.object(updater, 'run') as git, \
+             patch.object(releases, 'check', return_value={'state': 'current', 'commit': target}):
+            self.assertEqual(updater.published_release()['state'], 'available')
+            git.assert_not_called()
+
+    def test_legacy_installed_marker_detects_same_version_hotfix(self):
+        from app import releases
+        target, previous = 'a' * 40, 'b' * 40
+        updater.write_control('deployed.json', {'commit': previous})
+        with patch.object(updater, 'running_api_version', return_value='2.59'), \
+             patch.object(updater, 'running_api_commit', return_value=None), \
+             patch.object(releases, 'check', return_value={'state': 'current', 'commit': target}):
+            self.assertEqual(updater.published_release()['state'], 'available')
+        updater.write_control('deployed.json', {'commit': target})
+        with patch.object(updater, 'running_api_version', return_value='2.59'), \
+             patch.object(updater, 'running_api_commit', return_value=None), \
+             patch.object(releases, 'check', return_value={'state': 'current', 'commit': target}):
+            self.assertEqual(updater.published_release()['state'], 'current')
+
+    def test_legacy_checkout_is_used_only_without_a_deployed_label(self):
+        from app import releases
+        with patch.object(updater, 'running_api_version', return_value='2.59'), \
+             patch.object(updater, 'running_api_commit', return_value=None), \
+             patch.object(updater, 'run', return_value='b' * 40 + '\n') as git, \
+             patch.object(releases, 'check', return_value={'state': 'current', 'commit': 'a' * 40}):
+            self.assertEqual(updater.published_release()['state'], 'available')
+            git.assert_called_once_with('git', 'rev-parse', 'HEAD', capture=True)
+
+    def test_bad_docker_revision_fails_closed(self):
+        from app import releases
+        with patch.object(updater, 'running_api_version', return_value='2.59'), \
+             patch.object(updater, 'running_api_commit', side_effect=ValueError('bad_image')), \
+             patch.object(releases, 'check', return_value={'state': 'current', 'commit': 'a' * 40}):
+            self.assertEqual(updater.published_release()['state'], 'unavailable')
+
+    def test_successful_deployment_marker_survives_later_failure(self):
+        target = 'b' * 40
+        updater.status('succeeded', commit=target)
+        self.assertEqual(updater.read_control('deployed.json')['commit'], target)
+        updater.status('failed', code='network')
+        self.assertEqual(updater.read_control('deployed.json')['commit'], target)
+
+    def test_compose_build_includes_target_sha(self):
+        old, target = 'a' * 40, 'b' * 40
+        self.request()
+        def fake_run(*args, capture=False):
+            self.commands.append(args)
+            if args == ('git', 'rev-parse', 'HEAD'):
+                return old + '\n'
+            if args == ('git', 'rev-parse', 'FETCH_HEAD'):
+                return target + '\n'
+            return ''
+        with patch.object(updater, 'run', side_effect=fake_run):
+            updater.main()
+        self.assertIn(
+            ('python3', 'scripts/installer_runtime.py', 'compose',
+             'build', '--build-arg', 'PUSHOK_SOURCE_COMMIT=' + target),
+            self.commands,
+        )
+        self.assertEqual(updater.read_control('deployed.json')['commit'], target)
+
     def test_busy_finalizer_preserves_active_worker_status(self):
         self.request()
         updater.status('running', stage='build')
