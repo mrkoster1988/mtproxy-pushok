@@ -1,6 +1,7 @@
 """Последовательность выпуска: копия до миграции, отказ без изменений, очередь."""
 import json
 import sys
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -40,6 +41,53 @@ class UpdaterTests(unittest.TestCase):
         if args == ('git', 'rev-parse', 'FETCH_HEAD'):
             return 'new\n'
         return ''
+
+    def test_release_check_uses_running_image_not_updated_readme(self):
+        from app import releases
+        (self.root / 'README.md').write_text('Версия проекта: v2.57.\n')
+        container = 'a' * 64
+        commands = []
+
+        def fake_process(command, **kwargs):
+            commands.append(command)
+            self.assertIs(kwargs['stderr'], subprocess.DEVNULL)
+            if command[:2] == [sys.executable, 'scripts/installer_runtime.py']:
+                return subprocess.CompletedProcess(command, 0, stdout=container + '\n')
+            self.assertEqual(command[:3], ['docker', 'exec', container])
+            self.assertIn('/srv/mtproxy-pushok/app/main.py', command[-1])
+            self.assertIn("r'(?m)^\\s*version", command[-1])
+            self.assertNotIn("r'(?m)^\\\\s*version", command[-1])
+            return subprocess.CompletedProcess(command, 0, stdout='2.56\n')
+
+        with patch.object(updater.subprocess, 'run', side_effect=fake_process), \
+             patch.object(releases, 'check', return_value={'state': 'available'}) as check:
+            self.assertEqual(updater.published_release(), {'state': 'available'})
+        check.assert_called_once_with('2.56')
+        self.assertEqual(len(commands), 2)
+
+    def test_unexpected_running_api_version_blocks_release(self):
+        """A running container with unknown version must never trigger a blind update."""
+        container = 'a' * 64
+
+        def fake_process(command, **kwargs):
+            if command[:2] == [sys.executable, 'scripts/installer_runtime.py']:
+                return subprocess.CompletedProcess(command, 0, stdout=container + '\n')
+            self.assertEqual(command[:3], ['docker', 'exec', container])
+            return subprocess.CompletedProcess(command, 0, stdout='unexpected-version\n')
+
+        with patch.object(updater.subprocess, 'run', side_effect=fake_process):
+            with self.assertRaisesRegex(ValueError, 'invalid_version'):
+                updater.running_api_version()
+
+    def test_stopped_api_blocks_unattended_release_check(self):
+        with patch.object(updater.subprocess, 'run', return_value=subprocess.CompletedProcess(
+                ['compose', 'ps'], 0, stdout='')):
+            with self.assertRaisesRegex(ValueError, 'running_api_container_unavailable'):
+                updater.running_api_version()
+        with patch.object(updater.subprocess, 'run', side_effect=subprocess.TimeoutExpired(
+                ['compose', 'ps'], 20)):
+            with self.assertRaisesRegex(ValueError, 'running_api_version_unavailable'):
+                updater.running_api_version()
 
     def test_busy_finalizer_preserves_active_worker_status(self):
         self.request()
