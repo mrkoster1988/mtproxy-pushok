@@ -264,6 +264,8 @@ def main():
                                for i,platform in enumerate(platforms)],
                 }))
                 go(vpn_admin,'vpn')
+                expect(vpn_admin.get_by_role('heading',name='Моя подписка')).to_be_visible()
+                expect(vpn_admin.get_by_role('button',name='Подключить VPN')).to_have_count(0)
                 expect(vpn_admin.locator('.vpn-card details')).to_have_count(len(platforms))
                 for details in vpn_admin.locator('.vpn-card details').all():
                     details.locator('summary').click()
@@ -1037,6 +1039,7 @@ def main():
                     mini.locator('.mobile-bottom-nav a[data-route=vpn]').click()
                     vpn_page=mini.locator('[data-page=vpn]')
                     expect(vpn_page.locator('.vpn-inline-offers .vpn-plan')).to_have_count(3)
+                    expect(vpn_page.get_by_role('button',name='Подключить VPN')).to_be_visible()
                     expect(vpn_page.locator('.vpn-card details')).to_have_js_property('open',True)
                     download=vpn_page.locator('.vpn-card + .dashboard-download-actions .dashboard-flow-download')
                     expect(download).to_have_attribute('href','/api/v1/vpn/flow.apk')

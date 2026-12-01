@@ -45,6 +45,26 @@ class VpnVisibility(unittest.TestCase):
             self.assertEqual(staff['tariff_name'],'Семейный')
             self.assertEqual(staff['plan_notice'],account['plan_notice'])
 
+    def test_unlinked_telegram_subscription_is_personal_and_production_scoped(self):
+        uid = UUID(int=1)
+        user = {'id':uid,'telegram_user_id':123,'role':'advertiser'}
+        app = FastAPI()
+        app.include_router(vpn_cabinet.router_for(lambda:'test',lambda:user))
+        client = TestClient(app)
+        row = {'state':'expired','expires_at':None,'last_order_expires_at':1800000000,'secret':'hidden'}
+        data = {'accounts':{},'unlinked_activity':{'123':row,'456':{'state':'pending'}},'sampled_at':1}
+        with patch.object(vpn_cabinet,'observations',return_value=data):
+            url = '/api/v1/vpn/dashboard'
+            with patch.object(vpn_cabinet,'environment_name',return_value='production'):
+                result = client.get(url).json()['personal']
+                self.assertEqual(result['last_order_expires_at'],1800000000)
+                self.assertNotIn('secret',result)
+                data['accounts'][str(uid)] = {'state':'active'}
+                self.assertEqual(client.get(url).json()['personal']['state'],'active')
+                data['accounts'].clear()
+            with patch.object(vpn_cabinet,'environment_name',return_value='test'):
+                self.assertIsNone(client.get(url).json()['personal'])
+
     def test_message_history_authorizes_before_any_recipient_lookup(self):
         user={'id':UUID(int=1),'role':'advertiser'}
         app=FastAPI()

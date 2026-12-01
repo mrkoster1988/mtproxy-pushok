@@ -40,7 +40,7 @@ def exchange(action,user,**fields):
         signature=hmac.digest(key,DOMAIN+stamp.encode()+b':'+action.encode()+b':'+raw,'sha256').hex()
         with requests.Session() as client:
             client.trust_env=False
-            reply=client.post('https://pushok.shop/shop/api/flow/miniapp-vpn/'+action,data=raw,
+            reply=client.post('https://shop.pushok.shop/api/flow/miniapp-vpn/'+action,data=raw,
                 headers={'Content-Type':'application/json','X-Pushok-Management':stamp+':'+signature},
                 timeout=(3,20),allow_redirects=False)
             if not 200 <= reply.status_code < 300 and reply.status_code < 400:
@@ -56,6 +56,8 @@ def exchange(action,user,**fields):
                 if isinstance(detail,str) and detail in ('cabinet_stars_disabled','telegram_bot_token_not_configured','invoice_unavailable'):
                     raise HTTPException(reply.status_code,detail)
                 if reply.status_code==409:
+                    if action=='connection':
+                        raise HTTPException(409,'vpn_connection_not_ready')
                     if action=='gift':
                         gift_codes={'gift_conflict':'vpn_gift_conflict',
                                     'premium_subscription':'vpn_gift_premium',
@@ -75,6 +77,12 @@ def exchange(action,user,**fields):
             result=reply.json()
             if not isinstance(result,dict):
                 raise HTTPException(503,'vpn_shop_unavailable')
+            if action=='connection':
+                config, expiry = result.get('config'), result.get('expires_at')
+                if (not isinstance(config, str) or not config.startswith('[Interface]')
+                        or len(config) > 65536 or type(expiry) is not int or expiry <= time.time()):
+                    raise HTTPException(409,'vpn_connection_not_ready')
+                result = {'config':config,'expires_at':expiry}
             if action=='plans' and result.get('available') and result.get('issuer')=='cabinet':
                 reason=None
                 if not accepts_stars():
@@ -90,6 +98,9 @@ def exchange(action,user,**fields):
 
 def router_for(current_user):
     router=APIRouter(prefix='/api/v1/vpn')
+    @router.post('/connection')
+    def connection(user=Depends(current_user)):
+        return exchange('connection',user)
     @router.get('/plans')
     def plans(user=Depends(current_user)):
         return exchange('plans',user)
