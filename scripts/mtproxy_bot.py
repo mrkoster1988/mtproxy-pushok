@@ -1,6 +1,7 @@
 """Ограниченный диалог владельца с @MTProxyBot; никаких выдуманных callback_data."""
 import asyncio
 import hashlib
+import hmac
 import re
 import time
 from urllib.parse import parse_qs, urlparse
@@ -308,7 +309,8 @@ class MTProxyDialog:
             if not all(not m.out and m.sender_id == self.bot.id for m in (address_prompt, secret_prompt, receipt)):
                 continue
             if (text(command).strip() == '/newproxy' and text(address).strip() == f'{host}:{port}'
-                    and text(supplied).strip().lower() == secret and registration_tag(receipt) == tag):
+                    and hmac.compare_digest(text(supplied).strip().lower().encode('utf-8'), secret.encode('utf-8'))
+                    and registration_tag(receipt) == tag):
                 return True
         return False
 
