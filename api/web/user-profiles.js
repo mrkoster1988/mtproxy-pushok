@@ -66,14 +66,15 @@ window.pushokProfiles=(()=>{
   return row;
  }
  async function ownOverview(target){
-  const session=token,uid=me?.id;target.replaceChildren(el('p','Загрузка обзора…','muted'));
+  const session=token,uid=me?.id,overview=el('div');
+  target.replaceChildren(overview);window.pushokVpn.profile(target,uid);
+  overview.append(el('p','Загрузка обзора…','muted'));
   try{const data=await api('/users/'+uid+'/profile');if(session!==token||uid!==me?.id||!target.isConnected)return;
-   target.replaceChildren(stats(data.counts,key=>window.cabinet.go({current:'campaigns/mine',channels:'channels',archived:'archive'}[key])),window.pushokCommunity.invited(uid,data.counts.invited));
-   window.pushokHall.medals(target,data);
-   window.pushokVpn.profile(target,uid);
+   overview.replaceChildren(stats(data.counts,key=>window.cabinet.go({current:'campaigns/mine',channels:'channels',archived:'archive'}[key])),window.pushokCommunity.invited(uid,data.counts.invited));
+   window.pushokHall.medals(overview,data);
 
    const personal=target.parentElement.querySelector('.profile-personal');if(personal){const details=personal.querySelector('.profile-details');if(details)details.replaceWith(accountDetails(data.user));else personal.append(accountDetails(data.user));}
-  }catch(e){if(session===token&&target.isConnected)target.replaceChildren(el('p','Обзор не обновлён. '+e.message,'muted'),button('Повторить',()=>ownOverview(target)));}
+  }catch(e){if(session===token&&overview.isConnected)overview.replaceChildren(el('p','Обзор не обновлён. '+e.message,'muted'),button('Повторить',()=>ownOverview(target)));}
  }
  function agentCard(back='users',linked=true){
   const card=el('article',undefined,'card directory-user ai-agent-card'),row=el(linked?'a':'div',undefined,'user-summary person-line'),avatar=el('span',undefined,'user-avatar agent-avatar'),copy=el('div',undefined,'person-copy');

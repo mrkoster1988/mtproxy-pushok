@@ -45,13 +45,19 @@ def observations():
             sig = hmac.new(key, ('pushok-vpn-presence-v1:' + stamp).encode(), hashlib.sha256).hexdigest()
             with requests.Session() as client:
                 client.trust_env = False
-                response = client.get('https://pushok.shop/shop/api/flow/cabinet-presence',
+                response = client.get('https://shop.pushok.shop/api/flow/cabinet-presence',
                     headers={'X-Pushok-Presence': stamp + ':' + sig}, timeout=(3, 8), allow_redirects=False)
                 if response.status_code != 200:
                     raise ValueError('status')
                 data = response.json()
             if not isinstance(data, dict) or not isinstance(data.get('accounts'), dict) or type(data.get('sampled_at')) is not int:
                 raise ValueError('schema')
+            unlinked = data.get('unlinked_activity', {})
+            if not isinstance(unlinked, dict) or any(
+                not isinstance(key, str) or not re.fullmatch(r'[1-9][0-9]{0,15}', key)
+                or int(key) >= 2**52 or not isinstance(row, dict) for key, row in unlinked.items()
+            ):
+                raise ValueError('unlinked_activity')
             for subject, account in data['accounts'].items():
                 if not isinstance(subject, str) or str(UUID(subject)) != subject or not isinstance(account, dict):
                     raise ValueError('account')
@@ -88,7 +94,7 @@ def change_subscription(actor, subject, change):
         sig = hmac.digest(key, b'pushok-cabinet-vpn-management-v1:' + stamp.encode() + b':' + body, 'sha256')
         with requests.Session() as client:
             client.trust_env = False
-            response = client.post('https://pushok.shop/shop/api/flow/cabinet-management', data=body,
+            response = client.post('https://shop.pushok.shop/api/flow/cabinet-management', data=body,
                 headers={'Content-Type':'application/json', 'X-Pushok-Management':stamp + ':' + sig.hex()},
                 timeout=(3, 45), allow_redirects=False)
         if response.status_code in (404, 409, 422, 502, 503):
@@ -163,24 +169,34 @@ def router_for(get_dsn, cabinet_user):
     def dashboard(user=Depends(cabinet_user)):
         data = observations()
         accounts = data['accounts']
-        own = accounts.get(str(user['id']))
+        unlinked = data.get('unlinked_activity', {}) if environment_name() == 'production' else {}
+
+        def subscription(person):
+            return accounts.get(str(person['id'])) or unlinked.get(str(person.get('telegram_user_id')))
+
+        own = subscription(user)
         staff = is_staff(user)
-        public_fields = ('state', 'expires_at', 'online', 'last_seen', 'received', 'sent', 'device_limit', 'periods','revoked_at','tariff_name','renewal_name','is_premium','plan_notice')
+        public_fields = ('state', 'expires_at', 'online', 'last_seen', 'received', 'sent', 'device_limit', 'periods','revoked_at','tariff_name','renewal_name','is_premium','plan_notice','first_profile_unissued','last_order_expires_at','grant_expires_at','primary_ready')
         result = {'sampled_at': data['sampled_at'], 'can_manage': staff,
                   'personal': {**{k: own.get(k) for k in public_fields}, 'phone_verified': bool(user.get('phone_verified'))} if own else None}
         if staff:
             ids = [UUID(key) for key in accounts]
             people = []
-            if ids:
+            telegram_ids = [int(key) for key in unlinked]
+            if ids or telegram_ids:
                 with psycopg.connect(get_dsn(), row_factory=dict_row) as conn:
                     people = conn.execute("""SELECT id,first_name,last_name,username,telegram_user_id,extract(epoch from created_at) AS registered_at,
                         EXISTS(SELECT 1 FROM verified_profiles v WHERE v.user_id=users.id
                                AND v.phone_verified_at IS NOT NULL AND v.telegram_environment=%s) AS phone_verified
-                        FROM users WHERE id=ANY(%s) AND blocked_at IS NULL""", (environment_name(), ids)).fetchall()
+                        FROM users WHERE (id=ANY(%s::uuid[]) OR telegram_user_id=ANY(%s::bigint[]))
+                        AND blocked_at IS NULL""", (environment_name(), ids, telegram_ids)).fetchall()
             members = [{'id': str(p['id']), 'name': ' '.join(filter(None, (p['first_name'], p['last_name']))) or 'Участник',
                         'registered_at':float(p['registered_at']) if p.get('registered_at') else None,'username':p.get('username'),'telegram_id':p.get('telegram_user_id'),'phone_verified':bool(p.get('phone_verified')),
-                        **{k:accounts[str(p['id'])].get(k) for k in (*public_fields,'tunnel_ips','endpoint_ip','endpoint_platform','renewal_version','renewal_plan_id','subscription_id','pending_change','tariff_retry')} } for p in people]
+                        **{k:row.get(k) for k in (*public_fields,'tunnel_ips','endpoint_ip','endpoint_platform','renewal_version','renewal_plan_id','subscription_id','pending_change','tariff_retry')} } for p in people if (row := subscription(p))]
             for member in members:
+                if member['id'] not in accounts:
+                    # Management addresses an existing Shop UUID binding.
+                    member.pop('subscription_id', None)
                 member['country_code'], member['city'] = location(member.get('endpoint_ip'))
             members.sort(key=lambda p: (-(p.get('last_seen') or 0), p['id']))
             result['members'] = members

@@ -278,6 +278,8 @@ body.cabinet-mode .vpn-policy-card .vpn-format button{width:auto;min-width:32px;
 .cabinet-mode .vpn-card .vpn-tariff.vpn-premium-label{color:#ffe3a0}
 .cabinet-mode .vpn-card .vpn-details,.cabinet-mode .vpn-card .vpn-summary-tools {grid-row:3;border-top:1px solid var(--line-soft)}
 .cabinet-mode .vpn-card .vpn-details{grid-column:1/-1}
+.cabinet-mode .vpn-card > .vpn-connect {grid-column:1/-1}
+.vpn-connect .muted:empty {display:none}
 .vpn-details > summary{width:fit-content;cursor:pointer;color:var(--muted);line-height:32px;font-size:13px}
 .cabinet-mode .vpn-card .vpn-summary-tools {grid-column:2;justify-self:end;border:0;align-self:start;padding-top:2px}
 .cabinet-mode .vpn-card .vpn-limit{font-size:12px;min-height:30px}

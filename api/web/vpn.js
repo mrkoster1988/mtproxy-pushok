@@ -63,9 +63,9 @@ window.pushokVpn = (() => {
     const cell=el('div');cell.append(el('dt',label),el('dd',value));return cell;
   }
   let renewFrom='vpn';
-  function renewLink() {
+  function renewLink(label='Продлить') {
     const link=el('a',undefined,'ui-button labeled-action vpn-link');link.href='#/vpn/renew';
-    link.append(window.pushokViews.icon('wallet'),document.createTextNode('Продлить'));
+    link.append(window.pushokViews.icon('wallet'),document.createTextNode(label));
     link.onclick=()=>{renewFrom=location.hash==='#/profile'?'profile':'vpn';};
     return link;
   }
@@ -277,6 +277,54 @@ window.pushokVpn = (() => {
     };
     form.append(statusLabel,actionLabel,valueLabel,consentLabel,submit,cancel,feedback,refresh);panel.append(form,assignment);return {toggle,panel,statusButton,open};
   }
+  function accessTerm(row) {
+    if (row.is_premium && row.state === 'active') return 'Бессрочно';
+    const stamp = seconds => new Date(seconds * 1000).toLocaleString('ru-RU', {
+      timeZone:'Europe/Moscow', dateStyle:'short', timeStyle:'short'
+    }) + ' мск';
+    if (row.state === 'revoked' && row.revoked_at) return 'Отозвана ' + stamp(row.revoked_at);
+    if (row.expires_at > 0) {
+      const prefix = {active:'До ', expired:'Срок закончился ', revoked:'Срок доступа до ', pending:'Срок до '};
+      return (prefix[row.state] || 'До ') + stamp(row.expires_at);
+    }
+    if (row.last_order_expires_at > 0) return 'По последнему заказу до ' + stamp(row.last_order_expires_at);
+    if (row.grant_expires_at > 0) return 'По записи автовыдачи до ' + stamp(row.grant_expires_at);
+    if (row.first_profile_unissued) return 'Первый профиль ещё не выдан';
+    if (row.state === 'pending') return 'Срок появится после выдачи';
+    if (row.state === 'revoked') return 'Доступ отозван';
+    return 'Дата окончания не сохранена';
+  }
+  function connectActions() {
+    const box = el('div', undefined, 'vpn-connect');
+    const status = el('p', undefined, 'muted');
+    status.setAttribute('role','status');
+    const shop = el('a','Открыть QR-код в Shop','ui-button');
+    shop.href = 'https://shop.pushok.shop/?view=account';
+    shop.target = '_blank'; shop.rel = 'noopener noreferrer';
+    const connect = button('Подключить VPN', async () => {
+      const session = token;
+      try {
+        const profile = await api('/vpn/connection', {method:'POST', session});
+        if (session !== token || !box.isConnected) return;
+        if (typeof profile.config !== 'string' || !profile.config.startsWith('[Interface]') ||
+            !(profile.expires_at * 1000 > Date.now())) throw Error();
+        const file = new Blob([profile.config], {type:'application/octet-stream'});
+        const url = URL.createObjectURL(file);
+        const link = el('a'); link.href = url; link.download = 'pushok-wg.conf';
+        document.body.append(link); link.click(); link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        status.textContent = 'Импортируйте pushok-wg.conf в WireGuard и включите туннель. Для Pushok Flow откройте подписку в Shop.';
+      } catch (error) {
+        if (session !== token || !box.isConnected) return;
+        status.textContent = error.code === 'vpn_connection_not_ready'
+          ? 'Профиль пока недоступен. Обновите сведения о подписке.'
+          : 'Скачать профиль сейчас не удалось. Откройте подключение в Shop.';
+      }
+    });
+    connect.classList.add('ui-button');
+    const actions = el('div', undefined, 'vpn-links');
+    actions.append(connect,shop); box.append(actions,status); return box;
+  }
   let historyFrom='vpn';
   function card(row,subject,name,own,admin,reload,profileLink=false) {
     const tile=el('article',undefined,'campaign-tile vpn-card'),head=el('div',undefined,'tile-heading');
@@ -324,7 +372,7 @@ window.pushokVpn = (() => {
       const tariff=el(edit?'button':'span',row.tariff_name||'Тариф не указан','vpn-tariff labeled-action');
       if(row.is_premium)tariff.classList.add('vpn-premium-label');
       if(edit){tariff.type='button';tariff.title='Изменить тариф';tariff.onclick=()=>edit.open('tariff');}
-      terms.append(tariff,el('span','·','vpn-separator'),el('span',row.is_premium?'Бессрочно':row.expires_at?'До '+date(row.expires_at):'Срок уточняется'));
+      terms.append(tariff,el('span','·','vpn-separator'),el('span',accessTerm(row)));
       dates.append(terms);
       if(row.last_seen){
         const stamp=new Date(row.last_seen*1000);
@@ -364,9 +412,16 @@ window.pushokVpn = (() => {
       if(row.state==='revoked')body.append(el('p','Доступ отозван'+(row.revoked_at?' '+date(row.revoked_at):'')+
         '. Прежний ключ отключён. Для повторного подключения нужен новый профиль.','vpn-revoked-note'));
     } else tile.append(el('p','У аккаунта пока нет VPN-подписки.','tile-period'));
+    if (own && row?.state === 'active') {
+      if (row.primary_ready === false) tile.append(el('p','Основной профиль пока недоступен.','muted'));
+      else tile.append(connectActions());
+    }
+    const renewalLabel = !row ? 'Выбрать тариф' : row.state === 'active' ? 'Продлить' : 'Возобновить подписку';
+    if (own && !admin && !row?.is_premium && (row?.state !== 'active' || location.hash !== '#/vpn'))
+      tile.append(renewLink(renewalLabel));
     if(own&&admin){
       const actions=el('div',undefined,'vpn-links'),get=installer(localSystem());
-      if(!row?.is_premium)actions.append(renewLink());actions.append(get);body.append(actions);
+      if(!row?.is_premium)actions.append(renewLink(renewalLabel));actions.append(get);tile.append(actions);
       const widget=el('a','Моя подписка в Telegram','ui-button labeled-action');
       widget.href='https://t.me/mtproxy_pushok_bot?start=subscription';widget.target='_blank';widget.rel='noopener noreferrer';body.append(widget);
     }else if(own&&row){
@@ -440,13 +495,13 @@ window.pushokVpn = (() => {
       const admin=staff()&&data.can_manage===true, selected=admin?data.members?.find(r=>r.id===subject):null;
       const row=selected||(own?data.personal:null);
       host.replaceChildren();
-      if(!admin||!directory)host.append(card(row,subject,own&&directory?'Моя подписка':'VPN · Pushok Flow',own,admin,reload));
+      host.append(card(row,subject,own?'Моя подписка':'VPN · Pushok Flow',own,admin,reload));
       if(own&&directory&&!admin)host.append(flowDownloadActions());
       if(directory&&admin){
         const settings=el('a','Настройки VPN','ui-button');settings.href='#/management/vpn';
         const servers=el('a','Серверы','ui-button');servers.href='#/vpn/servers';
         const links=el('nav',undefined,'vpn-policy-links');links.setAttribute('aria-label','Управление VPN');links.append(servers,settings);
-        host.prepend(links,usageSummary((data.members||[]).filter(r=>r.id!==subject)));
+        host.append(links,usageSummary(data.members||[]));
       }else if(admin&&row)host.append(usageSummary([row],true));
       else if(own&&directory&&!admin&&!row?.is_premium)offers();
       if(admin&&(directory||row)){
