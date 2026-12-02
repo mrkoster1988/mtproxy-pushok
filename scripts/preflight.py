@@ -23,7 +23,9 @@ def inspect(root: Path) -> dict:
             return ""
 
     readme = read("README.md")
-    version_match = re.search(r"(?m)^Версия проекта:\s*v(\d+\.\d+)\.$", readme)
+    version_match = re.search(r"(?m)^Версия выпуска:[ \t]*v([0-9]+\.[0-9]+\.[0-9]+)\.$", readme)
+    if version_match is None:
+        version_match = re.search(r"(?m)^Версия проекта:[ \t]*v([0-9]+\.[0-9]+)\.$", readme)
     version = version_match.group(1) if version_match else None
     add("release_version", version is not None, "README.md должен объявлять версию проекта")
     if version:

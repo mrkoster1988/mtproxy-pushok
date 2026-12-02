@@ -110,10 +110,10 @@ def running_api_version():
     if not re.fullmatch(r'[0-9a-f]{12,64}', container):
         raise ValueError('running_api_container_unavailable')
 
-    probe = """from pathlib import Path
+    probe = r"""from pathlib import Path
 import re
 source = Path('/srv/mtproxy-pushok/app/main.py').read_text(encoding='utf-8')
-versions = re.findall(r'(?m)^\s*version\s*=\s*"([0-9]{1,4}\.[0-9]{1,4})"\s*,\s*$', source)
+versions = re.findall(r'(?m)^\s*version\s*=\s*"([0-9]{1,4}(?:\.[0-9]{1,4}){1,2})"\s*,\s*$', source)
 if len(versions) != 1:
     raise SystemExit(2)
 print(versions[0])

@@ -27,7 +27,7 @@ class TelegramConsentReturnTests(unittest.TestCase):
         self.assertIsNotNone(match, "Expected the server application version")
         version = match.group(1)
         self.assertIn(f'"/assets/flow-account.js?v={version}"', html)
-        self.assertIn(f"Версия проекта: v{version}.", readme)
+        self.assertIn(f"Версия выпуска: v{version}.", readme)
         self.assertIn(f"docs/RELEASE_v{version}.md", readme)
         releases, _ = json.JSONDecoder().raw_decode(notes.split("window.pushokReleaseNotes=", 1)[1].lstrip())
         self.assertEqual(releases[0]["version"], version)

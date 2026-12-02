@@ -14,14 +14,21 @@ _cache = {}
 
 
 def version_key(value):
-    # v1.01 -> v1.02 -> v2.00. Legacy 0.066 remains comparable.
-    if not isinstance(value, str) or not re.fullmatch(r'\d{1,4}\.\d{1,4}', value):
+    if not isinstance(value, str):
+        raise ValueError('invalid_version')
+    legacy = re.fullmatch(r'([0-9]{1,4})\.([0-9]{1,4})', value)
+    if legacy:
+        return int(legacy[1]), 0, int(legacy[2])
+    if not re.fullmatch(r'(?:0|[1-9][0-9]{0,3})(?:\.(?:0|[1-9][0-9]{0,3})){2}', value):
         raise ValueError('invalid_version')
     return tuple(map(int, value.split('.')))
 
 
 def readme_version(readme):
-    versions = re.findall(r'(?m)^Версия проекта:\s*v(\d+\.\d+)\.$', readme)
+    if re.search(r'(?m)^Версия выпуска:', readme):
+        versions = re.findall(r'(?m)^Версия выпуска:[ \t]*v([0-9]+\.[0-9]+\.[0-9]+)\.$', readme)
+    else:
+        versions = re.findall(r'(?m)^Версия проекта:[ \t]*v([0-9]+(?:\.[0-9]+){1,2})\.$', readme)
     if len(versions) != 1:
         raise ValueError('invalid_release')
     version_key(versions[0])

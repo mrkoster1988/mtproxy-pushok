@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[1]
 class ReleaseConsistencyTests(unittest.TestCase):
     def test_version_is_consistent(self):
         api_source = (ROOT / "api/app/main.py").read_text(encoding="utf-8")
-        match = re.search(r'\bversion="(\d+\.\d+)"', api_source)
+        match = re.search(r'\bversion="(\d+\.\d+\.\d+)"', api_source)
         self.assertIsNotNone(match, "В FastAPI отсутствует номер версии")
         version = match.group(1)
         self.assertIn(f"v{version}", (ROOT / "README.md").read_text(encoding="utf-8"))
