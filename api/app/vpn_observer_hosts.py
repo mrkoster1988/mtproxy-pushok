@@ -12,7 +12,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-TAG = re.compile(r'v(?:0|[1-9][0-9]{0,5})\.[0-9]{3}')
+TAG = re.compile(r'v(?:0|[1-9][0-9]{0,5})\.(?:[0-9]{3}|(?:0|[1-9][0-9]{0,5})\.(?:0|[1-9][0-9]{0,5}))')
 LOCAL_ID = re.compile(r'[a-z0-9][a-z0-9_-]{0,31}')
 SLOT_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
 IDENTITY = re.compile(r'[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}')

@@ -36,6 +36,18 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             releases.version_key('1.01<script>')
 
+    def test_numeric_patch_versions_and_legacy_transition(self):
+        self.assertEqual(releases.version_key('2.59'), releases.version_key('2.0.59'))
+        self.assertLess(releases.version_key('2.0.9'), releases.version_key('2.0.10'))
+        self.assertLess(releases.version_key('2.59'), releases.version_key('3.0.0'))
+        dual = 'Версия выпуска: v2.0.60.\nВерсия проекта: v2.60.\n'
+        self.assertEqual(releases.readme_version(dual), '2.0.60')
+        with self.assertRaises(ValueError):
+            releases.readme_version(dual + dual)
+        for bad in ['3.00.0', '3.0.0-rc1', '3.0.0.1', '３.０.０']:
+            with self.assertRaises(ValueError):
+                releases.version_key(bad)
+
     def test_failure_is_not_current_and_retains_last_success_as_stale(self):
         with patch.object(releases, '_json', side_effect=self.replies()):
             first = releases.check('1.00')
