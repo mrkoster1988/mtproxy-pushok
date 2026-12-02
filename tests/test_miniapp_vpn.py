@@ -56,7 +56,10 @@ class MiniAppVpn(TestCase):
         name='Pushok-Flow-v2.0.4.apk'
         response=MagicMock();response.__enter__.return_value=response;response.iter_content.return_value=[data]
         url=vpn_download.RELEASES+'/download/v2.0.4/'+name
-        with patch.object(vpn_download,'metadata',return_value=(name,url,digest,len(data))),patch.object(vpn_download.requests,'get',return_value=response) as get:
+        with (patch.object(vpn_download, '_last_verified', None),
+              patch.object(vpn_download, '_manifest_retry_at', 0),
+              patch.object(vpn_download,'metadata',return_value=(name,url,digest,len(data))),
+              patch.object(vpn_download.requests,'get',return_value=response) as get):
             vpn_download.package.cache_clear()
             self.assertEqual(cli.head('/api/v1/vpn/flow.apk').headers['content-length'],str(len(data)))
             get.assert_not_called()
@@ -66,3 +69,31 @@ class MiniAppVpn(TestCase):
             self.assertEqual(result.headers['access-control-allow-origin'],'https://web.telegram.org')
             with self.assertRaises(ValueError):vpn_download.package(url,'0'*64,len(data))
             vpn_download.package.cache_clear()
+
+    def test_download_keeps_verified_apk_during_short_manifest_outage(self):
+        app = FastAPI()
+        app.include_router(vpn_download.router)
+        cli = TestClient(app)
+        path = '/api/v1/vpn/flow.apk'
+        data = b'verified-apk'
+        digest = sha256(data).hexdigest()
+        name = 'Pushok-Flow-v2.0.24.apk'
+        url = vpn_download.RELEASES + '/download/v2.0.24/' + name
+        with (patch.object(vpn_download, '_last_verified', None),
+              patch.object(vpn_download, '_manifest_retry_at', 0),
+              patch.object(vpn_download, 'time', MagicMock()) as clock,
+              patch.object(vpn_download, 'metadata', return_value=(name, url, digest, len(data))) as manifest,
+              patch.object(vpn_download, 'package', return_value=data) as package):
+            clock.monotonic.return_value = 1000
+            assert cli.get(path).content == data
+            manifest.side_effect = vpn_download.requests.ConnectionError()
+            head = cli.head(path)
+            cached = cli.get(path)
+            assert head.status_code == cached.status_code == 200 and not head.content
+            assert head.headers['etag'] == cached.headers['etag'] == '"' + digest + '"'
+            assert head.headers['content-length'] == str(len(data)) and cached.content == data
+            assert head.headers['cache-control'] == 'public, max-age=15'
+            assert manifest.call_count == 2
+            package.assert_called_once_with(url, digest, len(data))
+            clock.monotonic.return_value += vpn_download.VERIFIED_FALLBACK_SECONDS + 1
+            assert cli.get(path).status_code == 503

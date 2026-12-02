@@ -14,6 +14,10 @@ CERTIFICATE='8b4114881116a920c3351b503052ac27078fdbbfcae1ace27f1af8245ebb7047'
 lock=Lock()
 latest=None
 refresh_at=0.0
+VERIFIED_FALLBACK_SECONDS = 900
+MANIFEST_RETRY_SECONDS = 15
+_last_verified = None
+_manifest_retry_at = 0.0
 
 
 def metadata():
@@ -52,13 +56,39 @@ def package(url,digest,size):
 
 @router.api_route('/api/v1/vpn/flow.apk',methods=['GET','HEAD'],include_in_schema=False)
 def download(request:Request):
+    global _last_verified, _manifest_retry_at
     try:
         with lock:
-            name,url,digest,size=metadata()
-            content=b'' if request.method=='HEAD' else package(url,digest,size)
+            now = time.monotonic()
+            cache_seconds = 300
+            fallback = _last_verified
+            if fallback is not None and fallback[0] <= now:
+                _last_verified = fallback = None
+            if fallback is not None and now < _manifest_retry_at:
+                cache_seconds = min(MANIFEST_RETRY_SECONDS, int(fallback[0] - now))
+                _, name, digest, size, content = fallback
+            else:
+                try:
+                    name,url,digest,size=metadata()
+                except (ValueError,TypeError,KeyError,requests.RequestException):
+                    now = time.monotonic()
+                    if fallback is None or fallback[0] <= now:
+                        raise
+                    _manifest_retry_at = now + MANIFEST_RETRY_SECONDS
+                    cache_seconds = min(MANIFEST_RETRY_SECONDS, int(fallback[0] - now))
+                    _, name, digest, size, content = fallback
+                else:
+                    if request.method == 'HEAD':
+                        content = b''
+                    else:
+                        content = package(url,digest,size)
+                        _last_verified = (time.monotonic() + VERIFIED_FALLBACK_SECONDS,
+                                          name, digest, size, content)
+            if request.method == 'HEAD':
+                content = b''
         return Response(content,media_type='application/vnd.android.package-archive',headers={
             'Content-Disposition':f'attachment; filename="{name}"','Content-Length':str(size),
-            'Access-Control-Allow-Origin':'https://web.telegram.org','Cache-Control':'public, max-age=300',
+            'Access-Control-Allow-Origin':'https://web.telegram.org','Cache-Control':f'public, max-age={cache_seconds}',
             'ETag':'"'+digest+'"'})
     except (ValueError,TypeError,KeyError,requests.RequestException):
         raise HTTPException(503,'vpn_download_unavailable') from None
