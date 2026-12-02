@@ -265,7 +265,8 @@ def main():
                 }))
                 go(vpn_admin,'vpn')
                 expect(vpn_admin.get_by_role('heading',name='Моя подписка')).to_be_visible()
-                expect(vpn_admin.get_by_role('button',name='Подключить VPN')).to_have_count(0)
+                expect(vpn_admin.get_by_role('button',name='Открыть в Pushok Flow')).to_have_count(0)
+                expect(vpn_admin.get_by_role('button',name='Скачать для WireGuard')).to_have_count(0)
                 expect(vpn_admin.locator('.vpn-card details')).to_have_count(len(platforms))
                 for details in vpn_admin.locator('.vpn-card details').all():
                     details.locator('summary').click()
@@ -1035,11 +1036,19 @@ def main():
                     mini.route('**/api/v1/vpn/orders/'+oid,lambda route:route.fulfill(json=receipt_state))
                     personal={'state':'active','tariff_name':'Пробный','received':100,'sent':10,'is_premium':False}
                     mini.route('**/api/v1/vpn/dashboard',lambda route:route.fulfill(json={'personal':personal,'can_manage':False}))
-                    mini.evaluate("window.Telegram.WebApp.platform='android'")
+                    fixture_ticket = 'psb1.' + 'A' * 150 + '.' + 'b' * 64
+                    mini.route('**/api/v1/flow/cabinet-import-ticket', lambda route: route.fulfill(
+                        json={'ticket': fixture_ticket, 'expires_in': 60}))
+                    mini.evaluate("window.Telegram.WebApp.platform='android'; window.Telegram.WebApp.openLink = url => window.__flowTarget = url")
                     mini.locator('.mobile-bottom-nav a[data-route=vpn]').click()
                     vpn_page=mini.locator('[data-page=vpn]')
                     expect(vpn_page.locator('.vpn-inline-offers .vpn-plan')).to_have_count(3)
-                    expect(vpn_page.get_by_role('button',name='Подключить VPN')).to_be_visible()
+                    open_flow = vpn_page.get_by_role('button',name='Открыть в Pushok Flow')
+                    expect(open_flow).to_be_visible()
+                    open_flow.click()
+                    mini.wait_for_function('t => window.__flowTarget === "https://pushok.shop/flow/connect#ticket=" + t',
+                                           arg=fixture_ticket)
+                    expect(vpn_page.get_by_role('button',name='Скачать для WireGuard')).to_be_visible()
                     expect(vpn_page.locator('.vpn-card details')).to_have_js_property('open',True)
                     download=vpn_page.locator('.vpn-card + .dashboard-download-actions .dashboard-flow-download')
                     expect(download).to_have_attribute('href','/api/v1/vpn/flow.apk')

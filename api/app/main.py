@@ -2930,6 +2930,20 @@ def miniapp_client():
     return HTMLResponse(html, headers={'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer'})
 
 
+@app.get("/.well-known/assetlinks.json", include_in_schema=False)
+def flow_app_link_identity():
+    return [{"relation": ["delegate_permission/common.handle_all_urls"], "target": {
+        "namespace": "android_app", "package_name": "shop.pushok.flow",
+        "sha256_cert_fingerprints": ["8B:41:14:88:11:16:A9:20:C3:35:1B:50:30:52:AC:27:07:8F:DB:BF:CA:E1:AC:E2:7F:1A:F8:24:5E:BB:70:47"]}}]
+
+
+@app.get("/flow/connect", include_in_schema=False)
+def flow_app_link_fallback():
+    return FileResponse(WEB_DIR / "flow-connect.html", headers={
+        "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'"})
+
+
 @app.get("/", include_in_schema=False)
 def cabinet() -> FileResponse:
     return FileResponse(WEB_DIR / "index.html", headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
