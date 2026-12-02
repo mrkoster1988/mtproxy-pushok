@@ -479,6 +479,7 @@ EOF
     database/093_contest_gifts.sql
     database/094_tamada_events.sql
     database/095_contest_audit.sql
+    database/096_flow_inline_login.sql
   )
   runtime migrate "${migrations[@]}"
   INSTALL_STAGE="назначение владельца"
