@@ -218,7 +218,7 @@ body.cabinet-mode .vpn-policy-card .vpn-format button{width:auto;min-width:32px;
 .vpn-peer-os[data-platform=windows]{fill:currentColor;stroke:none}
 
 .cabinet-mode .dashboard-hero-actions:has(.dashboard-download-actions) {
-  grid-template-rows: minmax(min-content, 1fr) auto auto;
+  grid-template-rows: minmax(96px, 1fr) auto auto;
   align-content: stretch;
 }
 .cabinet-mode .dashboard-hero-actions > .dashboard-subscription { grid-row: 2; }
@@ -272,12 +272,13 @@ body.cabinet-mode .vpn-policy-card .vpn-format button{width:auto;min-width:32px;
 .cabinet-mode .vpn-card .vpn-mail {display:inline-grid;place-items:center;flex:none;width:32px;height:32px;min-width:0;min-height:0;margin:0;padding:0;background:transparent;border:0;border-radius:8px;color:var(--mint)}
 .cabinet-mode .vpn-card .vpn-revoke,.cabinet-mode .vpn-card .vpn-mail:is([data-delivery=blocked],[data-delivery=retry],[data-delivery=queued],[data-delivery=waiting_chat],[data-delivery=paused]) {color:#ff909b}
 .vpn-card .vpn-mail[data-delivery=unknown],.vpn-card .vpn-mail[data-delivery=none]{opacity:.7}
-.cabinet-mode .vpn-card .vpn-dates{align-items:center;justify-content:start;gap:6px;margin:3px 0}
-.vpn-card .vpn-terms-line{display:flex;align-items:baseline;gap:5px;flex-wrap:wrap;flex:1}
+.cabinet-mode .vpn-card .vpn-dates{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:3px 8px;margin:4px 0 7px}
+.vpn-card .vpn-terms-line,.vpn-card .vpn-seen{grid-column:1}
+.vpn-card .vpn-mail{grid-area:1/2/span 2;justify-self:end}
+.cabinet-mode .vpn-card .vpn-seen{justify-self:start;margin:0}
+.vpn-card .vpn-terms-line{display:flex;align-items:baseline;gap:2px 8px;flex-wrap:wrap}
 .cabinet-mode .vpn-card .vpn-tariff,.cabinet-mode .vpn-card .vpn-limit{width:auto;min-width:0;min-height:0;margin:0;padding:3px 0;border:0;background:transparent;color:var(--mint);font:inherit;text-align:start}
 .cabinet-mode .vpn-card .vpn-tariff.vpn-premium-label{color:#ffe3a0}
-.cabinet-mode .vpn-card .vpn-details,.cabinet-mode .vpn-card .vpn-summary-tools {grid-row:3;border-top:1px solid var(--line-soft)}
-.cabinet-mode .vpn-card .vpn-details{grid-column:1/-1}
 .cabinet-mode .vpn-card > .vpn-connect {grid-column:1/-1}
 .vpn-connect .muted:empty {display:none}
 .cabinet-mode .vpn-connect .vpn-links {grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr))}
@@ -289,10 +290,11 @@ main.flow-handoff {box-sizing:border-box;display:grid;gap:12px;width:min(28rem,1
 .flow-handoff p {color:var(--text-soft);margin-bottom:8px}
 .flow-handoff a {display:grid;place-items:center;min-height:48px;padding:4px 12px;border:1px solid var(--line-soft);border-radius:12px;font-weight:700;text-align:center;text-decoration:none}
 .flow-handoff .flow-handoff-launch {color:#08272c;background:var(--mint);border-color:var(--mint)}
-.vpn-details > summary{width:fit-content;cursor:pointer;color:var(--muted);line-height:32px;font-size:13px}
-.cabinet-mode .vpn-card .vpn-summary-tools {grid-column:2;justify-self:end;border:0;align-self:start;padding-top:2px}
-.cabinet-mode .vpn-card .vpn-limit{font-size:12px;min-height:30px}
-.vpn-details .vpn-facts{display:grid;grid-template-columns:1fr 1fr}
+.cabinet-mode .vpn-card .vpn-facts{grid-template-columns:repeat(3,minmax(0,1fr));align-items:start;padding-block:8px 0}
+.vpn-facts>div{position:relative;min-width:0}
+.cabinet-mode .vpn-card .vpn-facts .vpn-limit{display:inline;padding:0;min-height:0;font:inherit;color:var(--mint)}
+.vpn-facts .vpn-limit::after{content:"";position:absolute;inset:0}
+.cabinet-mode .vpn-card > .vpn-links > :only-child{grid-column:1/-1}
 .vpn-card .vpn-controls [hidden]{display:none!important}
 .vpn-card .vpn-controls[data-mode=tariff]>.vpn-rule>summary{display:none}
 .vpn-card .vpn-controls[data-mode=revoke] button[type=submit]{color:#fff;background:#9c3548}
@@ -462,9 +464,21 @@ main.flow-handoff {box-sizing:border-box;display:grid;gap:12px;width:min(28rem,1
 .cabinet-mode .hall-board .user-avatar.user-online::after,.cabinet-mode .hall-board .user-avatar.birthday-avatar::before{content:none}
 @media(max-width:360px){.cabinet-mode .hall-board .hall-podium-person .user-avatar{width:var(--user-avatar-size,48px)!important;height:var(--user-avatar-size,48px)!important;min-width:var(--user-avatar-size,48px);flex-basis:var(--user-avatar-size,48px)!important}.cabinet-mode .hall-board .hall-podium-person{min-height:104px!important}}
 
+/* The top and bottom rows keep their own height. Fit the circle into the remaining cell. */
+.cabinet-mode .dashboard-intro{grid-template-rows:auto minmax(min-content,1fr) auto;min-height:min-content}
+.cabinet-mode .dashboard-intro>.dashboard-hero{height:auto;align-self:stretch;grid-template-rows:auto minmax(min-content,1fr) auto}
+.cabinet-mode .dashboard-hero-actions{min-height:min-content}
+.dashboard-connect-slot{display:grid;place-items:center;place-self:stretch;container-type:size;min-height:96px}
+.cabinet-mode [data-page=dashboard] .dashboard-connect-slot>a.dashboard-connect-proxy{
+  width:min(clamp(150px,46vw,220px),100cqh,100cqw);min-height:0;margin:0;padding:4px;gap:2px
+}
+.dashboard-connect-slot .dashboard-connect-proxy>.ui-icon{width:min(54px,10vw,32cqh)}
+.dashboard-connect-slot .dashboard-connect-label{font-size:min(24px,5vw,17cqh)}
+.dashboard-connect-slot .dashboard-connect-caption{font-size:min(15px,3.5vw,12cqh)}
+
 /* MTProxy dashboard community counter, between connect and download. */
 .cabinet-mode .dashboard-hero-actions:has(.dashboard-team-count:not([hidden])){
-  grid-template-rows:minmax(min-content,1fr) auto auto auto;
+  grid-template-rows:minmax(96px,1fr) auto auto auto;
 }
 .cabinet-mode .dashboard-hero-actions > .dashboard-team-count{
   grid-row:3;

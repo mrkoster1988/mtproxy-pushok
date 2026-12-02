@@ -77,6 +77,7 @@ def check_user_profiles(browser, base, output, failures, dsn):
             profile.get_by_role('button',name='Отчёт кампании '+str(campaigns[11])[:8]).click()
             expect(profile.locator('.campaign-report')).to_contain_text('Тестирование')
             profile.get_by_role('button',name='Текущие · 11',exact=True).click()
+            expect(profile.locator('.profile-campaign-row')).to_have_count(10)
             for width in (390,320,768):
                 admin.set_viewport_size({'width':width,'height':844})
                 assert admin.evaluate('document.documentElement.scrollWidth<=innerWidth+1')

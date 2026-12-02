@@ -197,7 +197,8 @@
   }catch(error){if(version!==subscriptionEpoch||session!==token||uid!==me?.id)return;subscriptionRequired=true;subscriptionJoined=false;updateDashboardConnect();subscriptionStatus.textContent='Не удалось проверить подписку. Повторите позже; если ошибка сохраняется, попросите добавить бота администратором канала.';subscription.hidden=false;subscriptionActions.hidden=false;}
   finally{if(version===subscriptionEpoch)verifySubscription.disabled=false;}
  }
- const promoteChannel=link('Продвигать канал','create');promoteChannel.classList.add('dashboard-promote-channel');heroActions.append(connectProxy,subscription);
+ const promoteChannel=link('Продвигать канал','create');promoteChannel.classList.add('dashboard-promote-channel');
+ const connectSlot=el('div',undefined,'dashboard-connect-slot');connectSlot.append(connectProxy);heroActions.append(connectSlot,subscription);
  const teamCount=el('p',undefined,'dashboard-team-count');
  const teamTotal=el('span','—'),teamDaily=el('em','(за сутки — …)');
  teamCount.append(document.createTextNode('В нашей команде — '),teamTotal,document.createTextNode(' чел. '),teamDaily);
