@@ -32,13 +32,13 @@ class ReleasePromotionTests(unittest.TestCase):
         core = (ROOT / 'api/app/core_readiness.py').read_text()
         installer = (ROOT / 'setup.sh').read_text()
         web = (ROOT / 'api/web/index.html').read_text()
-        self.assertIn('Версия выпуска: v2.0.60.', readme)
-        self.assertIn('version="2.0.60",', api)
-        self.assertEqual(core.count('"project_version": "2.0.60"'), 2)
-        self.assertIn('MTProxy Pushok v2.0.60', installer)
-        self.assertIn('v2.0.60</span>', web)
-        self.assertIn('/assets/wallet.js?v=2.0.60"', web)
-        self.assertIn('docs/RELEASE_v2.0.60.md', readme)
+        self.assertIn('Версия выпуска: v2.0.61.', readme)
+        self.assertIn('version="2.0.61",', api)
+        self.assertEqual(core.count('"project_version": "2.0.61"'), 2)
+        self.assertIn('MTProxy Pushok v2.0.61', installer)
+        self.assertIn('v2.0.61</span>', web)
+        self.assertIn('/assets/wallet.js?v=2.0.61"', web)
+        self.assertIn('docs/RELEASE_v2.0.61.md', readme)
 
     def test_plan_is_read_only_and_requires_protected_directory(self):
         with tempfile.TemporaryDirectory() as tmp:

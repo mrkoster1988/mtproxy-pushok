@@ -104,7 +104,7 @@ window.pushokVpn = (() => {
   }
   function installer(platform){
     if(platform==='android'){
-      const get=button('Скачать Flow',download);get.className='ui-button labeled-action vpn-link';get.prepend(window.pushokViews.icon('download'));return get;
+      const get=button('Скачать APK для Android',download);get.className='ui-button labeled-action vpn-link';get.prepend(window.pushokViews.icon('download'));return get;
     }
     const link=el('a',platform?'Скачать WireGuard':'Выбрать приложение','ui-button labeled-action vpn-link');
     link.href=installers[platform]||'https://www.wireguard.com/install/';link.target='_blank';link.rel='noopener noreferrer';
@@ -133,16 +133,19 @@ window.pushokVpn = (() => {
   function download() {
     const url=new URL('/api/v1/vpn/flow.apk',location.origin).href;
     const app=window.Telegram?.WebApp;
-    if(typeof app?.openLink==='function'){
-      const android=/^android(?:_x)?$/.test(app.platform)||/Android/i.test(navigator.userAgent);
-      try{
-        app.openLink(url,android?{try_browser:'chrome'}:{});
-      }catch{
-        // Older clients can still use a regular download link.
-        const fallback=el('a','Скачать APK','ui-button');fallback.href=url;fallback.download='';
-        notice('Откройте ссылку для загрузки Pushok Flow.',false,{actions:[fallback]});return;
+    if (typeof app?.downloadFile === 'function' && app.isVersionAtLeast?.('8.0')) {
+      try {
+        app.downloadFile({url, file_name:'Pushok-Flow.apk'});
+        return;
+      } catch {
+        // The system browser remains available by explicit choice on older clients.
       }
-      if(android)notice('После загрузки откройте APK в браузере или в «Мои файлы → Загрузки».',true);
+    }
+    if (app?.initData && typeof app.openLink === 'function') {
+      const fallback=el('button','Скачать в браузере','ui-button labeled-action');
+      fallback.type='button';
+      fallback.onclick=()=>app.openLink(url);
+      notice('В этой версии Telegram загрузка APK доступна через браузер.',false,{actions:[fallback],persistent:true});
       return;
     }
     const link=el('a');link.href=url;link.download='';document.body.append(link);link.click();link.remove();
@@ -299,7 +302,8 @@ window.pushokVpn = (() => {
     const status = el('p', undefined, 'muted');
     status.setAttribute('role','status');
     const session = token;
-    const flow = el('button', 'Открыть в Pushok Flow', 'ui-button');
+    const flow = el('button', undefined, 'ui-button labeled-action vpn-open-flow');
+    flow.append(window.pushokViews.icon('chevron'), el('span', 'Открыть в Pushok Flow'));
     flow.type = 'button';
     let ticket, validUntil = 0, loading;
     const prepare = () => {
@@ -322,7 +326,7 @@ window.pushokVpn = (() => {
         try {
           await prepare();
           if (!box.isConnected || session !== token || !ticket) return;
-          if (navigator.userActivation && !navigator.userActivation.isActive) {
+          if (!window.Telegram?.WebApp?.initData && navigator.userActivation && !navigator.userActivation.isActive) {
             status.textContent = 'Подписка готова. Нажмите «Открыть в Pushok Flow».';
             return;
           }
@@ -336,9 +340,13 @@ window.pushokVpn = (() => {
       status.textContent = '';
       if (window.Telegram?.WebApp?.initData && window.Telegram.WebApp.openLink)
         window.Telegram.WebApp.openLink(target);
-      else window.location.assign(target);
+      else if (localSystem() === 'android') {
+        // Keep verified HTTPS as the browser fallback when Flow isn't installed.
+        window.location.assign('intent://' + target.slice(8) +
+          '#Intent;scheme=https;package=shop.pushok.flow;S.browser_fallback_url=' + encodeURIComponent(target) + ';end');
+      } else window.location.assign(target);
     };
-    const connect = button('Скачать для WireGuard', async () => {
+    const connect = button('Скачать профиль WireGuard', async () => {
       try {
         const profile = await api('/vpn/connection', {method:'POST', session});
         if (session !== token || !box.isConnected) return;
@@ -354,7 +362,8 @@ window.pushokVpn = (() => {
         if (session === token && box.isConnected) status.textContent = 'Скачать профиль сейчас не удалось.';
       }
     });
-    connect.classList.add('ui-button');
+    connect.classList.add('ui-button', 'labeled-action');
+    connect.prepend(window.pushokViews.icon('download'));
     const actions = el('div', undefined, 'vpn-links');
     actions.append(flow,connect); box.append(actions,status); return box;
   }
@@ -396,7 +405,7 @@ window.pushokVpn = (() => {
     }
     tile.append(head);
     const details=el('details',undefined,'vpn-details'),summary=el('summary','Подробности');
-    details.open=own&&!admin;
+    details.open=true;
     details.append(summary);
     const body=row?details:tile;
     if(row) {
@@ -450,14 +459,28 @@ window.pushokVpn = (() => {
       else tile.append(connectActions());
     }
     const renewalLabel = !row ? 'Выбрать тариф' : row.state === 'active' ? 'Продлить' : 'Возобновить подписку';
-    if (own && !admin && !row?.is_premium && (row?.state !== 'active' || location.hash !== '#/vpn'))
-      tile.append(renewLink(renewalLabel));
-    if(own&&admin){
-      const actions=el('div',undefined,'vpn-links'),get=installer(localSystem());
-      if(!row?.is_premium)actions.append(renewLink(renewalLabel));actions.append(get);tile.append(actions);
-      const widget=el('a','Моя подписка в Telegram','ui-button labeled-action');
-      widget.href='https://t.me/mtproxy_pushok_bot?start=subscription';widget.target='_blank';widget.rel='noopener noreferrer';body.append(widget);
-    }else if(own&&row){
+    const showRenew = own && !row?.is_premium && (admin || location.hash !== '#/vpn');
+    if (showRenew || (own && admin)) {
+      const actions=el('div',undefined,'vpn-links');
+      tile.append(actions);
+      if (showRenew) {
+        const offers = el('section',undefined,'vpn-inline-offers');
+        offers.hidden = true;
+        const renew = el('button', renewalLabel, 'ui-button labeled-action vpn-link');
+        renew.type = 'button';
+        renew.prepend(window.pushokViews.icon('wallet'));
+        renew.setAttribute('aria-expanded','false');
+        renew.onclick = () => {
+          offers.hidden = !offers.hidden;
+          renew.setAttribute('aria-expanded', String(!offers.hidden));
+          if (!offers.hidden && !offers.childElementCount) void window.pushokVpnRenew.show(offers,true);
+        };
+        actions.append(renew);
+        tile.append(offers);
+      }
+      if (admin) actions.append(installer(localSystem()));
+    }
+    if(own && !admin && row){
       const platform=localSystem();
       if(installers[platform])body.append(installer(platform));
     }
