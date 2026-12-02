@@ -298,11 +298,42 @@ window.pushokVpn = (() => {
     const box = el('div', undefined, 'vpn-connect');
     const status = el('p', undefined, 'muted');
     status.setAttribute('role','status');
-    const shop = el('a','Открыть QR-код в Shop','ui-button');
-    shop.href = 'https://shop.pushok.shop/?view=account';
-    shop.target = '_blank'; shop.rel = 'noopener noreferrer';
-    const connect = button('Подключить VPN', async () => {
-      const session = token;
+    const session = token;
+    const flow = el('button', 'Открыть в Pushok Flow', 'ui-button');
+    flow.type = 'button';
+    let ticket, validUntil = 0, loading;
+    const prepare = () => {
+      if (!loading) loading = api('/flow/cabinet-import-ticket', {method:'POST', body:{}, session}).then(data => {
+        if (session !== token || !box.isConnected) return;
+        if (typeof data.ticket !== 'string' || !/^psb1\.[A-Za-z0-9_-]{20,720}\.[a-f0-9]{64}$/.test(data.ticket))
+          throw Error();
+        ticket = data.ticket;
+        validUntil = Date.now() + 45000;
+      }).finally(() => { loading = null; });
+      return loading;
+    };
+    // Prepare the short-lived handoff on the owner's card, so Android can launch
+    // directly in the user's tap. No Shop exchange or profile download happens here.
+    queueMicrotask(() => { if (box.isConnected && session === token) prepare().catch(() => {}); });
+    flow.onclick = async () => {
+      if (session !== token || !box.isConnected) return;
+      if (!ticket || Date.now() >= validUntil) {
+        flow.disabled = true;
+        try {
+          await prepare();
+          if (box.isConnected && session === token) status.textContent = 'Готово. Нажмите «Открыть в Pushok Flow».';
+        } catch { if (box.isConnected && session === token) status.textContent = 'Не удалось подготовить подключение. Повторите попытку.'; }
+        finally { flow.disabled = false; }
+        return;
+      }
+      const target = 'https://pushok.shop/flow/connect#ticket=' + ticket;
+      ticket = null;
+      status.textContent = '';
+      if (window.Telegram?.WebApp?.initData && window.Telegram.WebApp.openLink)
+        window.Telegram.WebApp.openLink(target);
+      else window.location.assign(target);
+    };
+    const connect = button('Скачать для WireGuard', async () => {
       try {
         const profile = await api('/vpn/connection', {method:'POST', session});
         if (session !== token || !box.isConnected) return;
@@ -313,17 +344,14 @@ window.pushokVpn = (() => {
         const link = el('a'); link.href = url; link.download = 'pushok-wg.conf';
         document.body.append(link); link.click(); link.remove();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
-        status.textContent = 'Импортируйте pushok-wg.conf в WireGuard и включите туннель. Для Pushok Flow откройте подписку в Shop.';
-      } catch (error) {
-        if (session !== token || !box.isConnected) return;
-        status.textContent = error.code === 'vpn_connection_not_ready'
-          ? 'Профиль пока недоступен. Обновите сведения о подписке.'
-          : 'Скачать профиль сейчас не удалось. Откройте подключение в Shop.';
+        status.textContent = 'Импортируйте pushok-wg.conf в WireGuard.';
+      } catch {
+        if (session === token && box.isConnected) status.textContent = 'Скачать профиль сейчас не удалось.';
       }
     });
     connect.classList.add('ui-button');
     const actions = el('div', undefined, 'vpn-links');
-    actions.append(connect,shop); box.append(actions,status); return box;
+    actions.append(flow,connect); box.append(actions,status); return box;
   }
   let historyFrom='vpn';
   function card(row,subject,name,own,admin,reload,profileLink=false) {

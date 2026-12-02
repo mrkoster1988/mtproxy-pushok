@@ -15,7 +15,7 @@ from datetime import timedelta
 from uuid import uuid4
 
 import psycopg
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from fastapi.routing import APIRoute
@@ -46,8 +46,9 @@ MAX_SESSIONS_PER_USER = 10
 # Anonymous issuance has no reliable individual identity behind the shared proxy.
 RATE_LIMITS = {'device': (None, 120), 'token': (120, 1200),
                'consent': (60, 600), 'profile': (120, 1200), 'logout': (30, 300), 'shop': (5, 300)}
-RATE_BUCKETS = {'/device': 'device', '/device/token': 'token',
-                '/shop-browser-ticket': 'consent', '/device/review': 'consent', '/device/decision': 'consent',
+RATE_BUCKETS = {'/device': 'device', '/device/token': 'token', '/device/code/send': 'token',
+                '/device/code/confirm': 'token',
+                '/cabinet-import-ticket': 'consent', '/shop-browser-ticket': 'consent', '/device/review': 'consent', '/device/decision': 'consent',
                 '/me': 'profile', '/logout': 'logout', '/shop-ticket': 'shop', '/push-device': 'profile'}
 
 
@@ -232,7 +233,7 @@ def _request_rate_principal(request, bucket):
     if bucket == 'token':
         data = request.state.flow_payload
         secret = data.get('device_code')
-        if set(data) == {'device_code'} and isinstance(secret, str) and DEVICE_CODE.fullmatch(secret):
+        if isinstance(secret, str) and DEVICE_CODE.fullmatch(secret):
             return _rate_key('device-code', secret)
     elif bucket in ('profile', 'logout', 'shop'):
         try:
@@ -243,6 +244,37 @@ def _request_rate_principal(request, bucket):
         # Issuance is global-only. Consent identity is available only after auth.
         return None
     return _rate_key('malformed', bucket)
+
+
+def _code_mac(key, device, code):
+    return hmac.digest(key, ('pushok-inline-login-v1\0' + device + '\0' + code).encode('ascii'),
+                       'sha256').hex()
+
+
+def _deliver_code(telegram_id, code):
+    from .service_messages import telegram_call, verify_sender
+    token = os.environ.get('TELEGRAM_BOT_TOKEN', '')
+    if not token:
+        return
+    try:
+        verify_sender(token)
+        # Service notices are normally archived in the cabinet. Login codes must never enter that history.
+        telegram_call(token, 'sendMessage', {'chat_id': telegram_id, 'protect_content': True,
+                      'text': f'{code} — код входа в Pushok Flow. Введите его только в приложении Flow. '
+                              'Если вы не запрашивали вход, проигнорируйте сообщение.'})
+    except HTTPException:
+        # A blocked bot and an unknown recipient produce the same public response.
+        return
+
+
+def _pending_device(conn, secret):
+    if not isinstance(secret, str) or not DEVICE_CODE.fullmatch(secret):
+        raise FlowError(400, 'invalid_request')
+    row = conn.execute('SELECT * FROM flow_device_requests WHERE device_code_hash=%s FOR UPDATE',
+                       (digest(secret),)).fetchone()
+    if row is None or row['expires_at'] <= _now(conn):
+        raise FlowError(410, 'expired_token')
+    return row
 
 
 def _active_user(conn, user_id):
@@ -259,6 +291,8 @@ def _request_for_user(conn, code, user_id, *, lock=False):
         raise FlowError(404, 'not_found')
     if row['expires_at'] <= now:
         raise FlowError(410, 'expired_token')
+    if conn.execute('SELECT 1 FROM flow_login_codes WHERE request_id=%s', (row['id'],)).fetchone():
+        raise FlowError(404, 'not_found')
     if row['decided_by'] is not None and row['decided_by'] != user_id:
         raise FlowError(404, 'not_found')
     return row, now
@@ -328,6 +362,65 @@ def router_for(get_dsn, get_signing_key, cabinet_user):
                 if created:
                     return {'device_code': secret, 'user_code': code, 'expires_in': DEVICE_TTL, 'interval': POLL_INTERVAL}
             raise FlowError(503, 'service_unavailable')
+
+    @router.post('/device/code/send', status_code=202)
+    def send_code(request: Request, background: BackgroundTasks):
+        data = _payload(request, ('device_code', 'account'))
+        key = get_signing_key()
+        account = data['account']
+        if not isinstance(account, str) or not re.fullmatch(r'@[a-zA-Z][a-zA-Z0-9_]{3,31}|[1-9][0-9]{0,15}', account):
+            raise FlowError(400, 'invalid_request')
+        delivery = None
+        with connect(get_dsn()) as conn:
+            row = _pending_device(conn, data['device_code'])
+            if row['state'] != 'pending':
+                raise FlowError(409, 'request_conflict')
+            if not conn.execute('SELECT 1 FROM flow_login_codes WHERE request_id=%s', (row['id'],)).fetchone():
+                if account.startswith('@'):
+                    users = conn.execute('SELECT id,telegram_user_id FROM users WHERE lower(username)=lower(%s) '
+                                         'AND blocked_at IS NULL AND telegram_user_id>0 LIMIT 2', (account[1:],)).fetchall()
+                else:
+                    users = conn.execute('SELECT id,telegram_user_id FROM users WHERE telegram_user_id=%s '
+                                         'AND blocked_at IS NULL LIMIT 2', (int(account),)).fetchall()
+                user = users[0] if len(users) == 1 else None
+                otp = f'{secrets.randbelow(100_000_000):08d}'
+                if user:
+                    slot = conn.execute("""INSERT INTO flow_login_delivery VALUES (%s,clock_timestamp())
+                        ON CONFLICT(user_id) DO UPDATE SET sent_at=EXCLUDED.sent_at
+                        WHERE flow_login_delivery.sent_at <= EXCLUDED.sent_at - interval '5 minutes'
+                        RETURNING user_id""", (user['id'],)).fetchone()
+                    if slot:
+                        delivery = (user['telegram_user_id'], otp)
+                conn.execute('INSERT INTO flow_login_codes(request_id,user_id,code_mac) VALUES(%s,%s,%s)',
+                             (row['id'], user['id'] if delivery else None, _code_mac(key, data['device_code'], otp)))
+        if delivery:
+            background.add_task(_deliver_code, *delivery)
+        return {'status': 'pending'}
+
+    @router.post('/device/code/confirm')
+    def confirm_code(request: Request):
+        data = _payload(request, ('device_code', 'code'))
+        otp = data['code']
+        if not isinstance(otp, str) or not re.fullmatch('[0-9]{8}', otp):
+            raise FlowError(400, 'invalid_request')
+        key = get_signing_key()
+        accepted = False
+        with connect(get_dsn()) as conn:
+            row = _pending_device(conn, data['device_code'])
+            challenge = conn.execute('SELECT * FROM flow_login_codes WHERE request_id=%s', (row['id'],)).fetchone()
+            if row['state'] == 'pending' and challenge and challenge['attempts'] < 5:
+                conn.execute('UPDATE flow_login_codes SET attempts=attempts+1 WHERE request_id=%s', (row['id'],))
+                if hmac.compare_digest(challenge['code_mac'], _code_mac(key, data['device_code'], otp)) and challenge['user_id']:
+                    _active_user(conn, challenge['user_id'])
+                    accepted = bool(conn.execute("""UPDATE flow_device_requests SET state='approved',
+                        decided_by=%s,decided_at=clock_timestamp() WHERE id=%s AND expires_at>clock_timestamp()
+                        RETURNING id""", (challenge['user_id'], row['id'])).fetchone())
+            elif row['state'] == 'approved' and challenge and row['decided_by'] == challenge['user_id']:
+                # The device may retry after losing the confirmation response.
+                accepted = hmac.compare_digest(challenge['code_mac'], _code_mac(key, data['device_code'], otp))
+        if not accepted:
+            raise FlowError(403, 'invalid_code')
+        return {'status': 'approved'}
 
     @router.post('/device/review')
     def review(request: Request, user=Depends(consent_user)):
@@ -462,6 +555,18 @@ def router_for(get_dsn, get_signing_key, cabinet_user):
                     ON CONFLICT(session_id) DO UPDATE SET registration_token=EXCLUDED.registration_token""",
                              (session['id'], token))
         return {'enabled': token is not None}
+
+    @router.post('/cabinet-import-ticket')
+    def cabinet_import_ticket(request: Request, user=Depends(consent_user)):
+        _payload(request, ())
+        if environment_name() != 'production':
+            raise FlowError(403, 'access_denied')
+        try:
+            secret = bridge_key(os.getenv('FLOW_SHOP_BRIDGE_SECRET', ''))
+            ticket = issue_ticket(user['id'], user['telegram_user_id'], secret)
+        except ValueError:
+            raise FlowError(503, 'service_unavailable') from None
+        return {'ticket': ticket, 'expires_in': 60}
 
     @router.post('/shop-browser-ticket')
     def shop_browser_ticket(request: Request, user=Depends(consent_user)):

@@ -166,7 +166,7 @@ class FlowAccountIntegration(unittest.TestCase):
         self.owner, self.other = uuid4(), uuid4()
         self.cabinet = {}
         with flow.connect(self.dsn) as conn:
-            conn.execute('TRUNCATE flow_push_events,flow_push_devices,flow_device_requests,flow_sessions,flow_rate_windows')
+            conn.execute('TRUNCATE flow_login_codes,flow_login_delivery,flow_push_events,flow_push_devices,flow_device_requests,flow_sessions,flow_rate_windows')
             for uid, role in ((self.owner, 'admin'), (self.other, 'advertiser')):
                 conn.execute('''INSERT INTO users(id,telegram_user_id,role,first_name,last_name,username)
                     VALUES(%s,%s,%s,'Тест','Аккаунт','synthetic_private_username')''',
@@ -225,6 +225,57 @@ class FlowAccountIntegration(unittest.TestCase):
         with flow.connect(self.dsn) as conn:
             rows = conn.execute('SELECT client_key,requests FROM flow_rate_windows WHERE bucket=%s', (bucket,))
             return {row['client_key']: row['requests'] for row in rows}
+
+    def test_inline_code_is_delivered_once_and_authorizes_only_the_requesting_device(self):
+        with flow.connect(self.dsn) as conn:
+            telegram_id = conn.execute('SELECT telegram_user_id FROM users WHERE id=%s', (self.owner,)).fetchone()['telegram_user_id']
+        device, other = self.device(), self.device()
+        def send(grant, account):
+            return self.request('POST', '/flow/device/code/send', 202,
+                                json={'device_code': grant['device_code'], 'account': account})
+        def confirm(grant, code, status):
+            return self.request('POST', '/flow/device/code/confirm', status,
+                                json={'device_code': grant['device_code'], 'code': code})
+        with patch.object(flow, '_deliver_code') as delivery:
+            for grant in (device, device, other):
+                self.assertEqual(send(grant, str(telegram_id)), {'status': 'pending'})
+            delivery.assert_called_once()
+            recipient, otp = delivery.call_args.args
+            self.assertEqual(recipient, telegram_id)
+            self.assertRegex(otp, r'^[0-9]{8}$')
+            self.assertEqual(confirm(other, otp, 403), {'error': 'invalid_code'})
+            self.decision(device, actor=self.other, expected=404)
+            self.assertEqual(confirm(device, otp, 200), {'status': 'approved'})
+            token = self.poll(device)
+            self.assertEqual(token['scope'], flow.SCOPES)
+            self.assertEqual(self.request('GET', '/flow/me', 200, headers=self.bearer(token))['id'], str(self.owner))
+            unknown = self.device()
+            self.assertEqual(send(unknown, '@no_matching_user'), {'status': 'pending'})
+            self.assertEqual(delivery.call_count, 1)
+            with flow.connect(self.dsn) as conn:
+                conn.execute('DELETE FROM flow_login_delivery WHERE user_id=%s', (self.owner,))
+            limited = self.device()
+            send(limited, str(telegram_id))
+            otp = delivery.call_args.args[1]
+            wrong = '99999999' if otp != '99999999' else '00000000'
+            for _ in range(5):
+                confirm(limited, wrong, 403)
+            confirm(limited, otp, 403)
+            self.assertEqual(self.poll(limited)['status'], 'pending')
+
+    def test_cabinet_import_handoff_requires_owner_session_and_uses_its_identity(self):
+        path = '/flow/cabinet-import-ticket'
+        self.request('POST', path, 401, json={})
+        headers = self.cabinet[self.owner]
+        self.request('POST', path, 400, headers=headers, json={'user_id': str(self.other)})
+        with patch.dict(fixture.os.environ, {'FLOW_SHOP_BRIDGE_SECRET': 'ab' * 32}):
+            ticket = self.request('POST', path, 200, json={}, headers=headers)
+        self.assertEqual(ticket['expires_in'], 60)
+        import base64
+        body = ticket['ticket'].split('.')[1]
+        claim = json.loads(base64.urlsafe_b64decode(body + '=' * (-len(body) % 4)))
+        self.assertEqual(claim['sub'], str(self.owner))
+        self.assertEqual(claim['exp'] - claim['iat'], 60)
 
     def test_phone_notifications_require_a_live_session_and_can_be_disabled(self):
         _, token = self.authorize()
@@ -525,7 +576,7 @@ class FlowAccountIntegration(unittest.TestCase):
             self.device()
             self.request('POST', '/flow/device', 429, json={})
         with flow.connect(self.dsn) as conn:
-            conn.execute('TRUNCATE flow_push_events,flow_push_devices,flow_device_requests,flow_sessions,flow_rate_windows')
+            conn.execute('TRUNCATE flow_login_codes,flow_login_delivery,flow_push_events,flow_push_devices,flow_device_requests,flow_sessions,flow_rate_windows')
         with patch.object(flow, 'MAX_SESSIONS_PER_USER', 1):
             self.authorize()
             device = self.device()
