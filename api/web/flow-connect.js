@@ -1,5 +1,5 @@
 (() => {
-  const match = /^#ticket=(psb1\.[A-Za-z0-9_-]{20,720}\.[a-f0-9]{64})$/.exec(location.hash);
+  const match = /^#ticket=(psb1\.[A-Za-z0-9_-]{20,720}\.[a-f0-9]{64}|pv1\.[A-Za-z0-9_-]{43})$/.exec(location.hash);
   history.replaceState(null, '', '/flow/connect');
   if (!match) return;
   const launch = document.getElementById('launch');
@@ -8,7 +8,9 @@
     '#Intent;scheme=https;package=shop.pushok.flow;end';
   launch.hidden = false;
   document.getElementById('status').textContent = 'Откройте установленное приложение, чтобы добавить подписку.';
-  window.addEventListener('pagehide', event => {
-    if (!event.persisted) launch.removeAttribute('href');
+  window.addEventListener('pagehide', () => {
+    launch.removeAttribute('href');
+    launch.hidden = true;
+    document.getElementById('status').textContent = 'Для подключения вернитесь в свой кабинет.';
   });
 })();
