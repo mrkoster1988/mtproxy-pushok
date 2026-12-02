@@ -321,10 +321,15 @@ window.pushokVpn = (() => {
         flow.disabled = true;
         try {
           await prepare();
-          if (box.isConnected && session === token) status.textContent = 'Готово. Нажмите «Открыть в Pushok Flow».';
-        } catch { if (box.isConnected && session === token) status.textContent = 'Не удалось подготовить подключение. Повторите попытку.'; }
-        finally { flow.disabled = false; }
-        return;
+          if (!box.isConnected || session !== token || !ticket) return;
+          if (navigator.userActivation && !navigator.userActivation.isActive) {
+            status.textContent = 'Подписка готова. Нажмите «Открыть в Pushok Flow».';
+            return;
+          }
+        } catch {
+          if (box.isConnected && session === token) status.textContent = 'Не удалось подготовить подключение. Повторите попытку.';
+          return;
+        } finally { flow.disabled = false; }
       }
       const target = 'https://pushok.shop/flow/connect#ticket=' + ticket;
       ticket = null;
