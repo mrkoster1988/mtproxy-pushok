@@ -266,10 +266,9 @@ def main():
                 go(vpn_admin,'vpn')
                 expect(vpn_admin.get_by_role('heading',name='Моя подписка')).to_be_visible()
                 expect(vpn_admin.get_by_role('button',name='Открыть в Pushok Flow')).to_have_count(0)
-                expect(vpn_admin.get_by_role('button',name='Скачать для WireGuard')).to_have_count(0)
+                expect(vpn_admin.get_by_role('button',name='Скачать профиль WireGuard')).to_have_count(0)
                 expect(vpn_admin.locator('.vpn-card details')).to_have_count(len(platforms))
-                for details in vpn_admin.locator('.vpn-card details').all():
-                    details.locator('summary').click()
+                expect(vpn_admin.locator('.vpn-card details[open]')).to_have_count(len(platforms))
                 for platform in platforms:
                     icon=vpn_admin.locator(f'.vpn-endpoint > .vpn-peer-os[data-platform="{platform or "unknown"}"]')
                     expect(icon).to_be_visible()
@@ -356,13 +355,17 @@ def main():
                 expect(advertiser.locator('body')).to_have_attribute('data-cabinet-loaded', 'true')
                 print('PASS: dashboard proxy link from real API survives connection refresh', flush=True)
                 advertiser.evaluate("""() => {
-                    window.Telegram = {WebApp:{platform:'android',openLink:(url, options) => {
-                        window.capturedFlowDownload = {url, browser:options.try_browser};
-                    }, downloadFile:() => { throw Error('Unexpected Telegram APK download'); }}};
+                    window.Telegram = {WebApp:{platform:'android',initData:'test',isVersionAtLeast:() => true,
+                      openLink:() => { throw Error('Unexpected browser navigation'); },
+                      downloadFile:file => { window.capturedFlowDownload = file; }}};
                 }""")
                 advertiser.locator('.dashboard-flow-download').click()
                 assert advertiser.evaluate('window.capturedFlowDownload') == {
-                    'url':base+'/api/v1/vpn/flow.apk','browser':'chrome'}
+                    'url':base+'/api/v1/vpn/flow.apk','file_name':'Pushok-Flow.apk'}
+                advertiser.evaluate("window.Telegram.WebApp.isVersionAtLeast = () => false")
+                advertiser.locator('.dashboard-flow-download').click()
+                expect(advertiser.get_by_role('button',name='Скачать в браузере')).to_be_visible()
+                advertiser.locator('#notice').get_by_label('Закрыть уведомление').click()
                 advertiser.evaluate('delete window.Telegram')
                 previous_viewport = advertiser.viewport_size
                 # v1.120 enlarged the button to the 150px / 46vw / 220px
@@ -1044,11 +1047,29 @@ def main():
                     vpn_page=mini.locator('[data-page=vpn]')
                     expect(vpn_page.locator('.vpn-inline-offers .vpn-plan')).to_have_count(3)
                     open_flow = vpn_page.get_by_role('button',name='Открыть в Pushok Flow')
+                    expect(open_flow).to_have_text('Открыть в Pushok Flow')
                     expect(open_flow).to_be_visible()
                     open_flow.click()
                     mini.wait_for_function('t => window.__flowTarget === "https://pushok.shop/flow/connect#ticket=" + t',
                                            arg=fixture_ticket)
-                    expect(vpn_page.get_by_role('button',name='Скачать для WireGuard')).to_be_visible()
+                    fallback = mini.context.new_page()
+                    bridge_requests = []
+                    fallback.on('request', lambda request: bridge_requests.append(request.url)
+                                if '/bridge/exchange' in request.url else None)
+                    fallback.goto(base+'/flow/connect#ticket='+fixture_ticket)
+                    launch = fallback.get_by_role('link',name='Открыть в Pushok Flow')
+                    expect(launch).to_have_attribute('href','intent://pushok.shop/flow/connect#ticket='+
+                        fixture_ticket+'#Intent;scheme=https;package=shop.pushok.flow;end')
+                    assert fallback.evaluate('location.hash') == '' and not bridge_requests
+                    fallback.close()
+                    profile_download = vpn_page.get_by_role('button',name='Скачать профиль WireGuard')
+                    expect(profile_download).to_have_text('Скачать профиль WireGuard')
+                    expect(profile_download).to_be_visible()
+                    mini.route('**/api/v1/vpn/connection',lambda route:route.fulfill(json={
+                        'config':'[Interface]\n# UI fixture', 'expires_at':4102444800}))
+                    with mini.expect_download() as downloaded:
+                        profile_download.click()
+                    assert downloaded.value.suggested_filename == 'pushok-wg.conf'
                     expect(vpn_page.locator('.vpn-card details')).to_have_js_property('open',True)
                     download=vpn_page.locator('.vpn-card + .dashboard-download-actions .dashboard-flow-download')
                     expect(download).to_have_attribute('href','/api/v1/vpn/flow.apk')
@@ -1059,6 +1080,11 @@ def main():
                     expect(iphone).to_have_css('color','rgb(74, 39, 8)')
                     for width in (320,390,430):
                         mini.set_viewport_size({'width':width,'height':844})
+                        for action in (open_flow,profile_download):
+                            assert action.evaluate('''b => b.innerText.trim().length > 8 &&
+                                !b.classList.contains('icon-action') && b.clientHeight >= 42 &&
+                                b.scrollWidth <= b.clientWidth + 1 &&
+                                b.getBoundingClientRect().right <= innerWidth'''), width
                         assert vpn_page.evaluate("""node=>{
                             const row=node.querySelector('.dashboard-download-actions');
                             const android=row.querySelector('.dashboard-flow-download').getBoundingClientRect();
@@ -1070,7 +1096,7 @@ def main():
                         }"""), width
                     mini.set_viewport_size({'width':390,'height':844})
                     expect(vpn_page.locator('.dashboard-download-actions + .vpn-inline-offers')).to_be_visible()
-                    expect(vpn_page.get_by_role('link',name='Продлить')).to_have_count(0)
+                    expect(vpn_page.get_by_role('button',name='Продлить')).to_have_count(0)
                     expect(vpn_page.get_by_role('link',name='Моя подписка в Telegram')).to_have_count(0)
                     expect(vpn_page.locator('.vpn-usage,.vpn-directory')).to_have_count(0)
                     expect(mini.locator('.mobile-bottom-nav [data-route=moderation]')).to_be_hidden()
@@ -1114,7 +1140,16 @@ def main():
                     mini.locator('.mobile-bottom-nav a[data-route=profile]').click()
                     expect(mini.locator('[data-page=profile]')).to_be_visible()
                     expect(mini.locator('[data-page=profile] .vpn-card')).to_be_visible()
-                    expect(mini.locator('[data-page=profile] .vpn-inline-offers, [data-page=profile] .dashboard-flow-download')).to_have_count(0)
+                    profile_card=mini.locator('[data-page=profile] .vpn-card')
+                    expect(profile_card.locator('.vpn-details')).to_have_js_property('open',True)
+                    expect(profile_card.locator('.vpn-inline-offers')).to_be_hidden()
+                    expect(mini.locator('[data-page=profile] .dashboard-flow-download')).to_have_count(0)
+                    renew=profile_card.get_by_role('button',name='Продлить',exact=True)
+                    renew.click()
+                    expect(profile_card.locator('.vpn-inline-offers')).to_be_visible()
+                    expect(mini).to_have_url(base+'/miniapp#/profile')
+                    renew.click()
+                    expect(profile_card.locator('.vpn-inline-offers')).to_be_hidden()
                     expect(mini.locator('[data-page=profile] .vpn-usage')).to_have_count(0)
                     personal['is_premium']=True
                     go(mini,'vpn')
