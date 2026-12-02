@@ -404,17 +404,13 @@ window.pushokVpn = (() => {
       head.append(stack);
     }
     tile.append(head);
-    const details=el('details',undefined,'vpn-details'),summary=el('summary','Подробности');
-    details.open=true;
-    details.append(summary);
-    const body=row?details:tile;
     if(row) {
       const dates=el('div',undefined,'vpn-dates tile-period');
       const terms=el('div',undefined,'vpn-terms-line');
       const tariff=el(edit?'button':'span',row.tariff_name||'Тариф не указан','vpn-tariff labeled-action');
       if(row.is_premium)tariff.classList.add('vpn-premium-label');
       if(edit){tariff.type='button';tariff.title='Изменить тариф';tariff.onclick=()=>edit.open('tariff');}
-      terms.append(tariff,el('span','·','vpn-separator'),el('span',accessTerm(row)));
+      terms.append(tariff,el('span',accessTerm(row)));
       dates.append(terms);
       if(row.last_seen){
         const stamp=new Date(row.last_seen*1000);
@@ -430,13 +426,18 @@ window.pushokVpn = (() => {
       envelope.href='#/vpn/messages/'+encodeURIComponent(subject);
       envelope.onclick=()=>{historyFrom=location.hash.slice(2)||'vpn';};
       envelope.append(window.pushokViews.icon('mail'));dates.append(envelope);tile.append(dates);
-      const tools=el('div',undefined,'vpn-summary-tools');
-      const limit=el(edit?'button':'span','Доп. профили · '+(row.device_limit??'—'),'vpn-limit labeled-action');
-      if(edit){limit.type='button';limit.title='Изменить лимит профилей';limit.onclick=()=>edit.open(row.pending_change?'pending':'limit');}
-      tile.append(details,tools);tools.append(limit);
       const facts=el('dl',undefined,'tile-meta campaign-tile-facts vpn-facts');
-      facts.append(metric('Получено',traffic(row.received)),metric('Отправлено',traffic(row.sent)));
-      body.append(facts);
+      const count=String(row.device_limit??'—');
+      const profiles=metric('Доп. профили',count);
+      if(edit){
+        const limit=el('button',count,'vpn-limit labeled-action');
+        limit.type='button';limit.title='Изменить лимит профилей';
+        limit.setAttribute('aria-label','Изменить лимит профилей · '+count);
+        limit.onclick=()=>edit.open(row.pending_change?'pending':'limit');
+        profiles.querySelector('dd').replaceChildren(limit);
+      }
+      facts.append(metric('Получено',traffic(row.received)),metric('Отправлено',traffic(row.sent)),profiles);
+      tile.append(facts);
       if(admin){
         const addresses=el('dl',undefined,'vpn-addresses'),ips=Array.isArray(row.tunnel_ips)?row.tunnel_ips:[];
         let place=row.country_code;
@@ -449,9 +450,9 @@ window.pushokVpn = (() => {
         }
         addresses.append(endpoint,
           metric('Геолокация по IP',row.country_code==='RU'?(row.city||'—'):([place,row.city].filter(Boolean).join(', ')||'—')),metric('IP в туннеле',ips.join(', ')||'—'));
-        body.append(addresses);
+        tile.append(addresses);
       }
-      if(row.state==='revoked')body.append(el('p','Доступ отозван'+(row.revoked_at?' '+date(row.revoked_at):'')+
+      if(row.state==='revoked')tile.append(el('p','Доступ отозван'+(row.revoked_at?' '+date(row.revoked_at):'')+
         '. Прежний ключ отключён. Для повторного подключения нужен новый профиль.','vpn-revoked-note'));
     } else tile.append(el('p','У аккаунта пока нет VPN-подписки.','tile-period'));
     if (own && row?.state === 'active') {
@@ -482,7 +483,7 @@ window.pushokVpn = (() => {
     }
     if(own && !admin && row){
       const platform=localSystem();
-      if(installers[platform])body.append(installer(platform));
+      if(installers[platform])tile.append(installer(platform));
     }
     if(admin){
       if(edit)tile.append(edit.panel);

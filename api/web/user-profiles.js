@@ -66,7 +66,7 @@ window.pushokProfiles=(()=>{
   return row;
  }
  async function ownOverview(target){
-  const session=token,uid=me?.id,overview=el('div');
+  const session=token,uid=me?.id,overview=el('div',undefined,'profile-overview');
   target.replaceChildren(overview);window.pushokVpn.profile(target,uid);
   overview.append(el('p','Загрузка обзора…','muted'));
   try{const data=await api('/users/'+uid+'/profile');if(session!==token||uid!==me?.id||!target.isConnected)return;

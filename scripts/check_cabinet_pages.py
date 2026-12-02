@@ -267,8 +267,8 @@ def main():
                 expect(vpn_admin.get_by_role('heading',name='Моя подписка')).to_be_visible()
                 expect(vpn_admin.get_by_role('button',name='Открыть в Pushok Flow')).to_have_count(0)
                 expect(vpn_admin.get_by_role('button',name='Скачать профиль WireGuard')).to_have_count(0)
-                expect(vpn_admin.locator('.vpn-card details')).to_have_count(len(platforms))
-                expect(vpn_admin.locator('.vpn-card details[open]')).to_have_count(len(platforms))
+                expect(vpn_admin.locator('.vpn-card .vpn-facts')).to_have_count(len(platforms))
+                expect(vpn_admin.get_by_text('Подробности',exact=True)).to_have_count(0)
                 for platform in platforms:
                     icon=vpn_admin.locator(f'.vpn-endpoint > .vpn-peer-os[data-platform="{platform or "unknown"}"]')
                     expect(icon).to_be_visible()
@@ -368,11 +368,8 @@ def main():
                 advertiser.locator('#notice').get_by_label('Закрыть уведомление').click()
                 advertiser.evaluate('delete window.Telegram')
                 previous_viewport = advertiser.viewport_size
-                # v1.120 enlarged the button to the 150px / 46vw / 220px
-                # design. Check each intended diameter, including 430px where
-                # the old shared 192px ceiling rejected the correct layout.
-                for width, diameter in ((320,150),(390,179.4),(430,197.8)):
-                    advertiser.set_viewport_size({'width':width,'height':844})
+                for width, height, preferred in ((320,844,150),(390,844,179.4),(430,844,197.8),(390,570,179.4)):
+                    advertiser.set_viewport_size({'width':width,'height':height})
                     download = advertiser.locator('.dashboard-hero-actions .dashboard-flow-download')
                     expect(download).to_have_attribute('href','/api/v1/vpn/flow.apk')
                     expect(download).to_be_visible()
@@ -395,7 +392,11 @@ def main():
                         return r.top>=connect.bottom-1 && r.bottom<=tile.bottom+1 && r.left>=tile.left && r.right<=tile.right;
                     }"""), width
                     bounds = proxy.bounding_box()
-                    assert abs(bounds['width'] - diameter) < 1, {'viewport':width,'expected':diameter,'actual':bounds}
+                    slot = advertiser.locator('.dashboard-connect-slot').bounding_box()
+                    expected = min(preferred, slot['height'], slot['width'])
+                    assert abs(bounds['width'] - expected) < 1, (width,height,expected,bounds,slot)
+                    assert bounds['y'] >= slot['y'] - 1
+                    assert bounds['y'] + bounds['height'] <= slot['y'] + slot['height'] + 1
                     assert abs(bounds['width'] - bounds['height']) < 1
                     assert abs(bounds['x'] + bounds['width']/2 - width/2) < 2
                     expect(proxy).to_have_css('border-radius', '50%')
@@ -404,7 +405,7 @@ def main():
                         return [style.borderRadius, style.animationName];
                     }""")
                     assert ring == ['50%', 'dashboard-connect-glow']
-                    if width == 390:
+                    if width == 390 and height == 844:
                         assert advertiser.evaluate("document.querySelector('.dashboard-connect-proxy').getBoundingClientRect().bottom <= document.querySelector('.mobile-bottom-nav').getBoundingClientRect().top")
                         advertiser.screenshot(path=str(output/'dashboard-connect-390.png'))
                 advertiser.emulate_media(reduced_motion='reduce')
@@ -1070,7 +1071,7 @@ def main():
                     with mini.expect_download() as downloaded:
                         profile_download.click()
                     assert downloaded.value.suggested_filename == 'pushok-wg.conf'
-                    expect(vpn_page.locator('.vpn-card details')).to_have_js_property('open',True)
+                    expect(vpn_page.locator('.vpn-facts dt')).to_have_text(['Получено','Отправлено','Доп. профили'])
                     download=vpn_page.locator('.vpn-card + .dashboard-download-actions .dashboard-flow-download')
                     expect(download).to_have_attribute('href','/api/v1/vpn/flow.apk')
                     iphone=vpn_page.locator('.vpn-card + .dashboard-download-actions .dashboard-iphone-soon')
@@ -1080,6 +1081,9 @@ def main():
                     expect(iphone).to_have_css('color','rgb(74, 39, 8)')
                     for width in (320,390,430):
                         mini.set_viewport_size({'width':width,'height':844})
+                        tops=vpn_page.locator('.vpn-facts dt').evaluate_all(
+                            'labels=>labels.map(label=>label.getBoundingClientRect().top)')
+                        assert len(tops)==3 and max(tops)-min(tops)<1, (width,tops)
                         for action in (open_flow,profile_download):
                             assert action.evaluate('''b => b.innerText.trim().length > 8 &&
                                 !b.classList.contains('icon-action') && b.clientHeight >= 42 &&
@@ -1141,7 +1145,7 @@ def main():
                     expect(mini.locator('[data-page=profile]')).to_be_visible()
                     expect(mini.locator('[data-page=profile] .vpn-card')).to_be_visible()
                     profile_card=mini.locator('[data-page=profile] .vpn-card')
-                    expect(profile_card.locator('.vpn-details')).to_have_js_property('open',True)
+                    expect(profile_card.locator('.vpn-facts')).to_be_visible()
                     expect(profile_card.locator('.vpn-inline-offers')).to_be_hidden()
                     expect(mini.locator('[data-page=profile] .dashboard-flow-download')).to_have_count(0)
                     renew=profile_card.get_by_role('button',name='Продлить',exact=True)
